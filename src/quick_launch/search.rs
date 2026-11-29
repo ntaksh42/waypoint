@@ -340,6 +340,7 @@ impl Index {
             &[
                 (&self.entries, &self.entries_lower),
                 (&self.windows, &self.windows_lower),
+                (&self.tabs, &self.tabs_lower),
                 (&self.bookmarks, &self.bookmarks_lower),
                 (&self.apps, &self.apps_lower),
                 (builtins, builtins_lower),

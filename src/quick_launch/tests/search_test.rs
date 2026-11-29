@@ -38,8 +38,8 @@ fn exact_and_prefix_matches_rank_before_substrings() {
 }
 
 #[test]
-fn normal_search_promotes_contiguous_window_matches_but_not_fuzzy_ones() {
-    let index = Index {
+fn normal_search_prioritizes_title_matches_for_windows_then_tabs() {
+    let mut index = Index {
         bookmarks: vec![Entry {
             name: "Outlook".into(),
             ..index().bookmarks.remove(0)
@@ -57,8 +57,18 @@ fn normal_search_promotes_contiguous_window_matches_but_not_fuzzy_ones() {
         ],
         ..Index::default()
     };
+    index.set_browser_tabs(&[(
+        crate::browser_tabs::Browser::Chrome,
+        crate::browser_tabs::Tab {
+            id: 7,
+            window_id: 3,
+            title: "Outlook web".into(),
+            url: "https://example.test/outlook".into(),
+            source: None,
+        },
+    )]);
     let previous: Vec<_> = index.search("out").into_iter().cloned().collect();
-    let expected = ["Mail - Outlook", "Outlook", "Output log"];
+    let expected = ["Mail - Outlook", "Outlook web", "Outlook", "Output log"];
     for results in [
         index.search("outl"),
         search_entries(&previous, "outl", false, &index.ranking, true),
@@ -334,7 +344,8 @@ fn tabs_prefix_searches_the_live_tab_cache_only() {
         })
     ));
     assert_eq!(found[0].path, "https://example.test/waypoint");
-    assert!(index.search("example.test").is_empty());
+    let normal = index.search("waypoint documentation");
+    assert_eq!(normal[0].action, found[0].action);
 }
 
 /// FR-9.17.1: タブを 1 件も受け取っていなければ、検索語に関係なく導入案内だけを出す。

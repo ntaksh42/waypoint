@@ -159,7 +159,7 @@ pub(crate) fn configure_azure(config: &Config, built: crate::quick_launch::Azure
 
 /// Native Messaging host が届けた 1 接続分のタブ一覧を入れ替える。
 ///
-/// タブの変更通知時だけ呼ばれる。Quick Launch が表示中なら、現在の `t ` 検索結果も
+/// タブの変更通知時だけ呼ばれる。Quick Launch が表示中なら、現在の通常検索と `t ` の結果も
 /// 即座に差し替えるが、ブラウザへ同期問い合わせは行わない。
 pub fn replace_browser_tabs(
     browser: crate::browser_tabs::Browser,
@@ -220,15 +220,19 @@ pub fn replace_browser_tabs(
             let refresh_aliases = showing_tab_alias || (searching_alias && changed);
             (state.window.is_some(), state.edit, refresh_aliases)
         };
-        // `t ` の一覧と、タブの別名を含み得る検索だけを更新する
-        let in_tabs_mode = has_window
-            && edit.is_some_and(|edit| {
-                super::input::read_text(edit).starts_with(crate::quick_launch::TABS_PREFIX)
-            });
+        let query = edit.filter(|_| has_window).map(super::input::read_text);
+        let in_tabs_mode = query.as_ref().is_some_and(|query| {
+            query.starts_with(crate::quick_launch::TABS_PREFIX)
+        });
+        let in_normal_search = query.as_ref().is_some_and(|query| {
+            !query.trim().is_empty()
+                && crate::quick_launch::prefix_badge(query).is_none()
+                && crate::quick_launch::normalize_path_input(query).is_none()
+        });
         if in_tabs_mode {
             state.borrow_mut().previous_query = None;
             update_results(state);
-        } else if has_window && refresh_aliases {
+        } else if in_normal_search || (has_window && refresh_aliases) {
             state.borrow_mut().previous_query = None;
             super::alias_edit::refresh_alias_results(state);
         }
