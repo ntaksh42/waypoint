@@ -225,6 +225,18 @@ pub(crate) fn is_fresh(
     synced_at.is_some_and(|synced_at| unix_now() - synced_at < max_age.as_secs() as i64)
 }
 
+/// 取得を省いてよいか。手動の更新と設定変更後の同期 (`force`) では、
+/// 直近に同期されていても取り直す。DB を開けなければ省かない。
+pub(crate) fn can_skip_fetch(
+    organization: &str,
+    project: &str,
+    kind: &str,
+    max_age: Duration,
+    force: bool,
+) -> bool {
+    !force && open().is_ok_and(|conn| is_fresh(&conn, organization, project, kind, max_age))
+}
+
 pub(crate) fn mark_synced(
     conn: &Connection,
     organization: &str,

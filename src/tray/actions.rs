@@ -101,7 +101,10 @@ pub(crate) fn show_tray_menu(hwnd: HWND) {
     match selected {
         ID_SETTINGS => open_config_in_editor(),
         ID_RELOAD => reload(hwnd),
-        ID_AZURE_REFRESH => refresh_azure_devops(hwnd),
+        ID_AZURE_REFRESH => {
+            crate::azure_devops::request_forced_refresh();
+            refresh_azure_devops(hwnd);
+        }
         ID_HELP => {
             let _ = crate::help::open();
         }

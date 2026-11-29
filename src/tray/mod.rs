@@ -101,6 +101,17 @@ pub fn load_state(hwnd: HWND) {
             .map(|st| st.dynamic.clone())
             .unwrap_or_default()
     });
+    // 取得範囲が変わり得るので、索引構築の後に始まる同期では取り直す。
+    // 起動時は比べる設定が無いので通常の同期になる
+    let azure_changed = with_state(|s| {
+        s.borrow().as_ref().is_some_and(|st| {
+            st.config.settings.quick_launch.azure_devops
+                != config.settings.quick_launch.azure_devops
+        })
+    });
+    if azure_changed {
+        crate::azure_devops::request_forced_refresh();
+    }
     quick_launch_window::configure_settings(&config, &dynamic);
     index_build::build_async(hwnd, config.clone());
     crate::dynamic::refresh_async(hwnd, WM_DYNAMIC_REFRESHED);

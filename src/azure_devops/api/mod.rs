@@ -30,6 +30,7 @@ pub(crate) fn refresh_project(
     client: &reqwest::blocking::Client,
     project: &AzureDevOpsProject,
     pat: &str,
+    force: bool,
 ) -> Result<(), String> {
     // 共有キャッシュを読んでスキップする場合でも is_mine の判定に自分の
     // ID が要るので、フェッチの成否とは独立に毎回解決しておく。
@@ -52,18 +53,25 @@ pub(crate) fn refresh_project(
         ));
     }
 
-    let history_rows = if project.include_pull_requests {
-        pull_requests::fetch_pull_request_history(client, project, pat, current_user.as_deref())?
+    let current_user = current_user.as_deref();
+    // 対象ごとに独立して取得する。1 つが失敗しても残りは更新し、失敗した
+    // 対象は書き込まないので前回のキャッシュが残る
+    let history = (|| {
+        let rows = if project.include_pull_requests {
+            pull_requests::fetch_pull_request_history(client, project, pat, current_user)?
+        } else {
+            Vec::new()
+        };
+        replace_project_cache(project, &rows)
+    })();
+    let active = if project.include_pull_requests {
+        pull_requests::sync_active_prs_to_shared_cache(client, project, pat, force)
     } else {
-        Vec::new()
+        Ok(())
     };
-    replace_project_cache(project, &history_rows)?;
-
-    if project.include_pull_requests {
-        pull_requests::sync_active_prs_to_shared_cache(client, project, pat)?;
-    }
-    if project.include_work_items {
-        work_items::sync_work_items_to_shared_cache(client, project, pat, current_user.as_deref())?;
+    let work_items = if project.include_work_items {
+        let result =
+            work_items::sync_work_items_to_shared_cache(client, project, pat, current_user, force);
         // 色・アイコンは飾りなので、取れなくても同期全体は失敗させない。
         if let Err(error) = super::work_item_types::sync_work_item_types(client, project, pat) {
             crate::panic_log::record(&format!(
@@ -71,9 +79,32 @@ pub(crate) fn refresh_project(
                 project.organization, project.project
             ));
         }
-    }
+        result
+    } else {
+        Ok(())
+    };
+    combine_failures([
+        ("PR history", history),
+        ("Active PRs", active),
+        ("Work items", work_items),
+    ])?;
 
     record_project_success(project)
+}
+
+/// 失敗した対象の名前と理由を 1 つのエラーにまとめる。
+fn combine_failures<const N: usize>(
+    results: [(&str, Result<(), String>); N],
+) -> Result<(), String> {
+    let failures: Vec<_> = results
+        .into_iter()
+        .filter_map(|(target, result)| result.err().map(|error| format!("{target}: {error}")))
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
 }
 
 pub(crate) fn current_user_id(
@@ -89,4 +120,22 @@ pub(crate) fn current_user_id(
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| "Azure DevOps did not return the authenticated user.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::combine_failures;
+
+    #[test]
+    fn combine_failures_names_every_failed_target() {
+        assert_eq!(combine_failures([("a", Ok(())), ("b", Ok(()))]), Ok(()));
+        assert_eq!(
+            combine_failures([
+                ("a", Err("x".into())),
+                ("b", Ok(())),
+                ("c", Err("y".into()))
+            ]),
+            Err("a: x; c: y".to_string())
+        );
+    }
 }
