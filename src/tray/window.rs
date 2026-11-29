@@ -116,6 +116,7 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     // AzureLivePipelineSearch はウィンドウを閉じずに Quick Launch
                     // 側で完結する (queue_selected 参照)。ここへは実行対象として来ない
                     quick_launch::Action::ReplaceQuery(_)
+                    | quick_launch::Action::MenuOperation(_)
                     | quick_launch::Action::AzureLiveWorkItemSearch { .. }
                     | quick_launch::Action::AzureLivePullRequestSearch { .. }
                     | quick_launch::Action::AzureLivePipelineSearch { .. } => {}
@@ -133,6 +134,9 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     }
                     quick_launch::Action::OpenTabSetupGuide => {
                         let _ = crate::browser_tabs::open_setup_guide();
+                    }
+                    quick_launch::Action::CopyResult => {
+                        let _ = crate::clipboard::set_text(&entry.path);
                     }
                     // URL は候補の組み立て時に確定済み (FR-9.21)
                     quick_launch::Action::WebSearch => {
@@ -230,7 +234,7 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         super::prune::WM_MISSING_ITEMS_FOUND => {
-            super::prune::apply_missing();
+            super::prune::apply_missing(hwnd);
             LRESULT(0)
         }
         WM_COPYDATA if lparam.0 != 0 => {

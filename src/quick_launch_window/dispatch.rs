@@ -71,7 +71,11 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             if is_edit && notification == EN_CHANGE {
                 STATE.with(update_results);
             } else if is_list && notification == LBN_DBLCLK {
-                queue_selected();
+                if super::action_menu::is_active() {
+                    super::action_menu::run();
+                } else {
+                    queue_selected();
+                }
             } else if is_list && notification == LBN_SELCHANGE {
                 // マウスでの選択変更。ヒント帯を選択中の候補に合わせる
                 super::draw_footer::invalidate_footer();

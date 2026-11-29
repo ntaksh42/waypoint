@@ -1,3 +1,4 @@
+mod action_menu_test;
 mod azure_work_item_test;
 mod badge_test;
 mod focus_test;

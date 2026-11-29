@@ -3,6 +3,7 @@
 //! 設定は `%APPDATA%\waypoint\config.json` に置く単一 JSON。
 //! 手編集を想定するため、項目順を保つ (serde_json の preserve_order) 。
 
+mod defaults;
 mod expand;
 mod item;
 mod prune;
@@ -15,9 +16,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use defaults::default_config;
+pub use defaults::my_special_folders_item;
 pub use expand::expand;
 pub use item::{Item, OpenMode};
-pub use prune::find_missing;
+pub use prune::{backup_before_prune, find_missing, pruned_message};
 pub use search_ranking::{SearchRanking, SearchSource};
 
 /// 検索画面を出すモニター (FR-9.12.1)。モニター内の位置は常に中央で、
@@ -164,13 +167,26 @@ pub struct AzureDevOpsProject {
     pub interest_repositories: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     #[serde(default)]
     pub quick_launch: QuickLaunchSettings,
     #[serde(default)]
     pub start_with_windows: bool,
+    /// 存在しなくなった `folder` / `file` 項目を自動で削除するか (FR-7.8)
+    #[serde(default = "default_true")]
+    pub prune_missing_items: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            quick_launch: QuickLaunchSettings::default(),
+            start_with_windows: false,
+            prune_missing_items: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,74 +350,6 @@ fn apply_shared_settings(cfg: &mut Config) {
 fn merge_shared_settings_text(cfg: &mut Config, text: &str) {
     if let Ok(settings) = serde_json::from_str::<Settings>(text) {
         cfg.settings = settings;
-    }
-}
-
-/// QAP と同じ構成の「My Special Folders」サブメニュー。
-///
-/// 初回起動時の既定設定と、設定 UI からのプリセット追加 (FR-6) の
-/// 両方から使うため、項目の並びをここへ集約する。
-pub fn my_special_folders_item() -> Item {
-    Item::Submenu {
-        name: "My Special Folders".to_string(),
-        items: vec![
-            Item::SpecialFolder {
-                name: "Desktop".to_string(),
-                known_folder: "Desktop".to_string(),
-                open: None,
-            },
-            Item::SpecialFolder {
-                name: "Documents".to_string(),
-                known_folder: "Documents".to_string(),
-                open: None,
-            },
-            Item::SpecialFolder {
-                name: "Pictures".to_string(),
-                known_folder: "Pictures".to_string(),
-                open: None,
-            },
-            Item::SpecialFolder {
-                name: "Downloads".to_string(),
-                known_folder: "Downloads".to_string(),
-                open: None,
-            },
-            Item::Separator { name: None },
-            Item::Shell {
-                name: "This PC".to_string(),
-                target: "shell:MyComputerFolder".to_string(),
-            },
-            Item::Shell {
-                name: "Network".to_string(),
-                target: "shell:NetworkPlacesFolder".to_string(),
-            },
-            Item::Shell {
-                name: "All Control Panel Items".to_string(),
-                target: "shell:ControlPanelFolder".to_string(),
-            },
-            Item::Shell {
-                name: "Recycle Bin".to_string(),
-                target: "shell:RecycleBinFolder".to_string(),
-            },
-        ],
-        show_branch: false,
-    }
-}
-
-/// 初回起動時に置く既定の設定。空だと何もできないので数件入れておく。
-fn default_config() -> Config {
-    Config {
-        items: vec![
-            my_special_folders_item(),
-            Item::Separator { name: None },
-            Item::Folder {
-                name: "Profile".to_string(),
-                path: "%USERPROFILE%".to_string(),
-                open: None,
-                icon: None,
-                show_branch: false,
-            },
-        ],
-        ..Default::default()
     }
 }
 

@@ -160,4 +160,6 @@ pub(in crate::quick_launch_window) struct State {
     pub(in crate::quick_launch_window) path_tab_pending: Option<String>,
     /// `F2` の別名入力中 (FR-9.30)。立っている間は検索欄が別名の入力欄になる。
     pub(in crate::quick_launch_window) alias_edit: Option<super::alias_edit::AliasEdit>,
+    /// `Ctrl+K` の操作一覧 (FR-9.33)。立っている間は検索欄が操作の絞り込みになる。
+    pub(in crate::quick_launch_window) action_menu: Option<super::action_menu::ActionMenu>,
 }

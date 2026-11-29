@@ -69,7 +69,7 @@ pub(super) fn update_results(state: &RefCell<State>) {
     // read_text も Win32 呼び出しなので借用の外で済ませる
     let edit = state.borrow().edit;
     let query = edit.map(super::input::read_text).unwrap_or_default();
-    if super::alias_edit::render(state) {
+    if super::action_menu::render(state) || super::alias_edit::render(state) {
         return;
     }
     super::alias_edit::watch_live_results(state, &query);
@@ -82,6 +82,10 @@ pub(super) fn update_results(state: &RefCell<State>) {
 
     if let Some(rest) = query.strip_prefix(crate::quick_launch::EVERYTHING_PREFIX) {
         start_everything_query(state, rest);
+        return;
+    }
+    if let Some(rest) = query.strip_prefix(crate::quick_launch::ALIAS_LIST_PREFIX) {
+        super::snapshot::show_alias_results(state, rest);
         return;
     }
     if let Some(rest) = query.strip_prefix(crate::quick_launch::KILL_PROCESS_PREFIX) {
@@ -110,6 +114,8 @@ pub(super) fn update_results(state: &RefCell<State>) {
     }
     let mut path_select = None;
     let is_path = crate::quick_launch::normalize_path_input(&query).is_some();
+    let calculation = crate::quick_launch::calc_entry(&query);
+    let is_calculation = calculation.is_some();
     let (list, labels, rows, copy_feedback_cleared, window, dpi) = {
         let mut state = state.borrow_mut();
         // プレフィックスを外れたら、遅れて届く Everything の応答を無視させる
@@ -251,6 +257,11 @@ pub(super) fn update_results(state: &RefCell<State>) {
             if let Some(entry) = crate::quick_launch::path_entry(&query) {
                 path_select = super::path_browse::apply_results(&mut state, entry);
             }
+            // 計算結果は 1 行目に出し、他の候補は 2 行目以降に残す (FR-9.32)
+            if let Some(entry) = calculation {
+                state.results.insert(0, entry);
+                state.results.truncate(MAX_LIST_RESULTS);
+            }
             Vec::new()
         };
         if state.results.is_empty() && matches!(azure_command(&query), Some((AzureCommand::New, _)))
@@ -261,8 +272,8 @@ pub(super) fn update_results(state: &RefCell<State>) {
         if state.empty_message.is_none() {
             state.empty_message = azure_notice(&query, azure_cache_notice(&query));
         }
-        // パス候補を足した結果は絞り込みの母集団にしない
-        state.previous_query = (!is_path).then(|| query.clone());
+        // パス候補や計算結果を足した結果は絞り込みの母集団にしない
+        state.previous_query = (!is_path && !is_calculation).then(|| query.clone());
         let (labels, rows) = build_rows(&state.results, &section_headers);
         let (labels, rows) =
             super::list::with_message(labels, rows, state.empty_message.as_deref());
@@ -445,6 +456,9 @@ fn local_search_scope(query: &str) -> Option<(&'static str, &str)> {
         || query.starts_with(crate::quick_launch::KILL_PROCESS_PREFIX)
         || query.starts_with(crate::quick_launch::WORKSPACE_PREFIX)
         || query.starts_with(crate::quick_launch::AGENT_SESSIONS_PREFIX)
+        || query.starts_with(crate::quick_launch::ALIAS_LIST_PREFIX)
+        // `?` の一覧は `??` の Web 検索の母集団にならない
+        || query.starts_with(crate::quick_launch::PREFIX_LIST_QUERY)
     {
         return None;
     }

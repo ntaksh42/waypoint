@@ -29,7 +29,13 @@ pub fn start_prune_timer(hwnd: HWND) {
 }
 
 pub(crate) fn scan_async(hwnd: HWND) {
-    let Some(paths) = with_state(|s| s.borrow().as_ref().map(|st| st.config.item_paths())) else {
+    let enabled_paths = with_state(|s| {
+        s.borrow()
+            .as_ref()
+            .filter(|st| st.config.settings.prune_missing_items)
+            .map(|st| st.config.item_paths())
+    });
+    let Some(paths) = enabled_paths else {
         return;
     };
     if paths.is_empty() || SCANNING.swap(true, Ordering::AcqRel) {
@@ -56,24 +62,40 @@ pub(crate) fn scan_async(hwnd: HWND) {
 
 /// `WM_MISSING_ITEMS_FOUND` を受けて config から取り除き、保存して
 /// Quick Launch の候補を組み直す。
-pub(crate) fn apply_missing() {
+pub(crate) fn apply_missing(hwnd: HWND) {
     let missing = std::mem::take(&mut *RESULT.lock().unwrap_or_else(|e| e.into_inner()));
-    with_state(|s| {
+    let message = with_state(|s| {
         let mut state = s.borrow_mut();
-        let Some(state) = state.as_mut() else {
-            return;
-        };
-        let removed = state.config.remove_paths(&missing);
+        let state = state.as_mut()?;
+        // 確認中に設定で無効化された場合は消さない
+        if !state.config.settings.prune_missing_items {
+            return None;
+        }
+        let mut pruned = state.config.clone();
+        let removed = pruned.remove_paths(&missing);
         if removed.is_empty() {
-            return;
+            return None;
         }
-        if let Err(e) = crate::config::save(&state.config) {
+        // 退避できないまま消すと戻せないので、失敗したら削除しない
+        let backed_up = crate::config::config_path()
+            .ok_or_else(|| std::io::Error::other("APPDATA is not available"))
+            .and_then(|path| crate::config::backup_before_prune(&path));
+        if let Err(e) = backed_up {
+            crate::panic_log::record(&format!("failed to back up before removing items: {e}"));
+            return None;
+        }
+        if let Err(e) = crate::config::save(&pruned) {
             crate::panic_log::record(&format!("failed to save after removing missing items: {e}"));
-            return;
+            return None;
         }
+        state.config = pruned;
         for (name, path) in &removed {
             crate::panic_log::record(&format!("removed missing item \"{name}\": {path}"));
         }
         quick_launch_window::configure_config_items(&state.config, &state.dynamic);
+        crate::config::pruned_message(&removed)
     });
+    if let Some(message) = message {
+        super::notifications::show_pruned_items(hwnd, &message);
+    }
 }

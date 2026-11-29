@@ -99,7 +99,7 @@ const DATA = [
     group: "トリガー",
     items: [
       { title: "Quick Launch を開く", prefix: "", keys: "Alt+Space (設定可能)", desc: "設定したグローバルホットキーで検索画面を開く。RegisterHotKey が使えない環境では低レベルキーボードフックで同じキーを横取りする。" },
-      { title: "中ボタン / トレイ左クリック", prefix: "", keys: "", desc: "マウス中ボタン、またはトレイアイコンの左クリックでも Quick Launch を開ける。除外プロセス一覧とドラッグ判定により、ブラウザのオートスクロール等は妨げない。" },
+      { title: "トレイ左クリック", prefix: "", keys: "", desc: "トレイアイコンの左クリックでも Quick Launch を開ける。" },
     ],
   },
   {
@@ -117,7 +117,10 @@ const DATA = [
       { title: "Claude Code を起動", prefix: "cc ", keys: "", desc: "フォルダ候補を絞り込み表示し、選択すると検索欄が cc <folder> に補完される。そのまま Enter で表示名なし、続けてセッション名 (空白なし) を入力すると表示名付きで Claude Code を起動する。" },
       { title: "Codex を起動", prefix: "cx ", keys: "", desc: "フォルダ候補 (config 登録 + Recent/Frequent) だけを検索し、選択するとそのフォルダを作業ディレクトリにして Codex CLI を起動する (wt.exe -d <path> codex)。" },
       { title: "Claude Code / Codex のセッション再開", prefix: "cs ", keys: "", desc: "Claude Code と Codex の過去のセッションを新しい順に一覧し、タイトルや作業フォルダで検索する。選択するとそのフォルダで claude --resume <id> / codex resume <id> を起動する。" },
-      { title: "プロセス Kill", prefix: "k ", keys: "", desc: "実行中プロセスを名前で検索し、選択すると確認なしで即座に終了する (TerminateProcess)。waypoint 自身は候補から除外される。" },
+      { title: "プロセス Kill", prefix: "k ", keys: "", desc: "実行中プロセスを名前で検索し、選択すると確認なしで即座に終了する (TerminateProcess)。waypoint 自身と、explorer.exe・dwm.exe・svchost.exe など終了するとログオン中の操作を続けられなくなるプロセスは候補に出ない。" },
+      { title: "別名の一覧", prefix: "al ", keys: "F2", desc: "付けた別名を一覧し、別名か名前で絞り込む。Enter で実行、F2 で編集する (空で保存すると外れる)。" },
+      { title: "プレフィックスの一覧", prefix: "?", keys: "", desc: "? の 1 文字だけを打つと、有効なプレフィックスを一覧する。選ぶと入力欄がそのプレフィックスになる。" },
+      { title: "計算", prefix: "", keys: "Enter / Ctrl+C", desc: "(1+2)*3 のような数式を打つと結果が 1 行目に出る。+ - * / % ^ と括弧が使える。Enter で結果をコピーして閉じる。" },
       { title: "Everything 全文検索", prefix: "f ", keys: "", desc: "常駐中の Everything (voidtools) へ IPC で問い合わせて PC 全体のファイル名を検索する。設定で既定オフ。" },
       { title: "Azure DevOps search", prefix: "az ", keys: "", desc: "Search cached PRs, work items and projects. Command completions appear alongside results (az pr / az wit / az pipeline / az project / az new / az optimize). Start with a quote (az \"build fix\") to search for a word that is also a command name." },
       { title: "Azure live search", prefix: "az ", keys: "Ctrl+Enter", desc: "Fetch PRs, work items and pipelines. PR status defaults to Active; PR/pipeline matching uses titles. Work item text search covers the full project (up to 300), pipelines cover up to 1,000 definitions and 100 recent builds. Results show scope and partial failures." },
@@ -150,6 +153,7 @@ const DATA = [
       { title: "お気に入り昇格", prefix: "", keys: "Ctrl+Shift+Enter", desc: "選択中の候補 (フォルダ・ファイル・Everything 結果・アプリ) を設定のルートメニュー末尾へ追加登録する。" },
       { title: "パスをコピー", prefix: "", keys: "Ctrl+C", desc: "選択中候補のパスをクリップボードへコピーする。検索窓で文字列を選択しているときは通常のテキストコピーになる。" },
       { title: "エクスプローラーで選択表示", prefix: "", keys: "Ctrl+E", desc: "選択中候補をエクスプローラーで開き、対象自体を選択状態にする。" },
+      { title: "操作の一覧", prefix: "", keys: "Ctrl+K", desc: "選択中の候補に使える操作を一覧する。文字入力で絞り込み、Enter で実行、Esc で検索結果へ戻る。" },
       { title: "別名を付ける", prefix: "", keys: "F2", desc: "選択中の候補に別名を付ける。検索欄に空白区切りで入力して Enter で保存、Esc で取り消し、空で保存すると外す。別名だけを打つとその候補が 1 行目に出る。開いているウィンドウ (w)・タブ (t) の別名は、選んだ対象が開いている間だけ有効。" },
       { title: "管理者として実行", prefix: "", keys: "Ctrl+Alt+Enter", desc: "選択中候補 (アプリ・既定ハンドラーで開く候補) を管理者権限で実行する。" },
       { title: "Everything 検索フラグ切替", prefix: "f ", keys: "Alt+C / Alt+W / Alt+R", desc: "f モード中、Match Case / Match Whole Word / Regex をトグルして同じクエリを再送する。" },
@@ -207,6 +211,7 @@ const DATA = [
   {
     group: "設定の永続化 (FR-7)",
     items: [
+      { title: "存在しない項目の自動削除", prefix: "", keys: "", desc: "対象が無くなった folder / file の項目を、起動時と 10 分ごとに削除してトレイ通知で知らせる。削除前の設定は config.pruned.bak に残る。config.json の settings.pruneMissingItems を false にすると無効になる (shared.json があるときは shared.json 側を直す)。" },
       { title: "config.json", prefix: "", keys: "", desc: "%APPDATA%\\waypoint\\config.json に保存する。手編集を想定し、インデント2桁・日本語非エスケープ・項目順を保持する。" },
       { title: "shared.json (マシン間持ち出し)", prefix: "", keys: "", desc: "環境非依存な設定 (Quick Launch のフラグ・Azure DevOps プロジェクト一覧等) を %APPDATA%\\waypoint\\shared.json へ複製書き出しする。Git やクラウド同期フォルダ経由で複数マシンへ持ち出せる。" },
     ],

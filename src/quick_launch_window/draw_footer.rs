@@ -81,12 +81,22 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
         {
             hints.extend([REVEAL, COPY_PATH]);
         }
+        Action::CopyResult => hints.push(("Ctrl+C", "Copy")),
         _ => {}
+    }
+    // 操作が Enter だけの候補には一覧を案内しない。長い帯でも省かれないよう先頭側に置く
+    if super::operations::operations(entry, false).len() > 1 {
+        hints.insert(1, ("Ctrl+K", "Actions"));
     }
     if crate::quick_launch_aliases::Aliases::supports(entry) {
         hints.push(("F2", "Alias"));
     }
     hints
+}
+
+/// 操作一覧 (FR-9.33) を開いている間に出すキー操作。
+pub(super) fn action_menu_hints() -> Vec<(&'static str, &'static str)> {
+    vec![(ENTER, "Run"), ("Esc", "Back")]
 }
 
 /// 別名の入力中 (FR-9.30) に出すキー操作。

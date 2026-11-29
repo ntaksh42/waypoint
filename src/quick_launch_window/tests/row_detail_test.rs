@@ -55,6 +55,7 @@ fn footer_hints_follow_the_selected_candidate() {
         footer_hints(Some(&window)),
         [
             ("\u{21B5}", "Switch to window"),
+            ("Ctrl+K", "Actions"),
             ("Ctrl+W", "Close window"),
             ("F2", "Alias"),
         ]
@@ -65,6 +66,7 @@ fn footer_hints_follow_the_selected_candidate() {
         keys,
         [
             "\u{21B5}",
+            "Ctrl+K",
             "Shift+\u{21B5}",
             "Ctrl+E",
             "Ctrl+C",

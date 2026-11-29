@@ -1,4 +1,4 @@
-//! 都度取るスナップショット (`k ` / `cs `) の絞り込み表示。
+//! 都度組み立てる候補 (`k ` / `cs ` / `vs ` / `al `) の絞り込み表示。
 
 use std::cell::RefCell;
 
@@ -55,6 +55,37 @@ pub(super) fn show_snapshot_results(
             .cloned()
             .collect();
         let (labels, rows) = build_rows(&state.results, &[]);
+        state.rows = rows.clone();
+        (state.list, labels, rows)
+    };
+    let Some(list) = list else {
+        return;
+    };
+    populate_list(list, &labels, &rows);
+}
+
+/// `al ` の一覧 (FR-9.30.1)。閉じたウィンドウ・タブはここで外す。
+pub(super) fn show_alias_results(state: &RefCell<State>, text: &str) {
+    let (list, labels, rows) = {
+        let mut state = state.borrow_mut();
+        state.index.prune_live_aliases();
+        state.everything_active = false;
+        state.previous_query = None;
+        state.highlight_term = text.to_string();
+        state.results = state
+            .index
+            .alias_rows(text)
+            .into_iter()
+            .take(MAX_LIST_RESULTS)
+            .map(|row| row.display)
+            .collect();
+        state.empty_message = state
+            .results
+            .is_empty()
+            .then(|| "No aliases. Select a candidate and press F2 to add one.".to_string());
+        let (labels, rows) = build_rows(&state.results, &[]);
+        let (labels, rows) =
+            super::list::with_message(labels, rows, state.empty_message.as_deref());
         state.rows = rows.clone();
         (state.list, labels, rows)
     };
