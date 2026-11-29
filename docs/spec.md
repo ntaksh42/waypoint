@@ -7,6 +7,8 @@ Windows の常駐型ランチャー。ホットキーで Quick Launch を開き�
 
 Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 
+要件番号は `FR-<章>.<項>` の形で、コードのコメントから参照する。1・2 章 (中ボタンのトリガーとフォルダメニュー) は廃止したため欠番にしている。消した要件の番号は再利用しない。「(未実装)」と付けた要件は、仕様だけを決めてコードはまだ無い。
+
 ---
 
 ## 用語
@@ -27,21 +29,22 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 | `folder` | フォルダを開く |
 | `file` | 関連付けアプリで開く |
 | `specialFolder` | 既知フォルダ (Downloads など) を開く |
+| `shell` | シェル名前空間 (PC・ネットワーク・コントロールパネル・ごみ箱など) を開く |
 | `submenu` | 子項目をまとめる。子の候補名にグループ名が付く |
 | `separator` | 検索対象にしない |
 
 ## 4. フォルダの開き方
 
-- `newWindow` (既定): 新しいウィンドウで開く
-- `reuse`: 元ウィンドウ (エクスプローラー) の表示先を変える。元ウィンドウがエクスプローラーでなければ `newWindow`
-- `Shift+Enter` は常に `newWindow`、`Ctrl+Enter` は常に `reuse`
-- 開いたウィンドウはトリガーのあったモニターに置く
+- 4.1: `newWindow` (既定): 新しいウィンドウで開く
+- 4.2: `reuse`: 元ウィンドウ (エクスプローラー) の表示先を変える。元ウィンドウがエクスプローラーでなければ `newWindow`
+- 4.3: `Shift+Enter` は常に `newWindow`、`Ctrl+Enter` は常に `reuse`
+- 4.4: 開いたウィンドウはトリガーのあったモニターに置く
 
 ## 5. 変数
 
-- `%NAME%`: 環境変数
-- `{NAME}`: 設定ファイルのユーザー変数
-- 解決できない変数を含む項目は候補に出さず、ログに記録する
+- 5.1: `%NAME%`: 環境変数
+- 5.2: `{NAME}`: 設定ファイルのユーザー変数
+- 5.4: 解決できない変数を含む項目は候補に出さず、ログに記録する
 
 ## 6. 管理画面
 
@@ -61,7 +64,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 ### その他の設定
 
 - ユーザー変数の編集
-- ホットキー: 文字で入力するか、実際に押して記録する (`Win+W` など予約済みのキーも可)
+- 6.8 / 6.8.1: ホットキー: 文字で入力するか、実際に押して記録する (`Win+W` など予約済みのキーも可)
 - フォルダの一括取り込み: 起点と深さ (0〜10) を指定し、サブフォルダをグループとして登録する。取り込み前に名前の変更と除外ができる。取り込み後は元フォルダと同期しない
 
 ### Edge お気に入りの編集 (6.16〜6.20)
@@ -77,20 +80,25 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 
 ## 7. 設定ファイル
 
-- 場所: `%APPDATA%\waypoint\config.json`。無ければ既定値で作る
-- 保存は一時ファイルへ書いてから置き換える。項目の順序を保つ
-- 読めない JSON のときは候補なしで起動し、トレイ通知で知らせる。ファイルは上書きしない
-- 利用履歴: `%APPDATA%\waypoint\history.json`
-- 別名: `%APPDATA%\waypoint\aliases.json` (9.30)
-- `shared.json`: 保存時に `settings` を `%APPDATA%\waypoint\shared.json` へも書く。起動時にあれば `config.json` の `settings` を上書きする。`items` と `variables` は含めない
-- 存在しないパスの自動削除: 起動時と 10 分ごとに `folder` / `file` を確かめ、ドライブや共有のルートはあるのに対象が無い項目を削除する。ルートが見えない項目は残す
+- 7.1: 場所: `%APPDATA%\waypoint\config.json`
+- 7.2: 無ければ既定値で作る
+- 7.3: 保存は一時ファイルへ書いてから置き換える。項目の順序を保つ
+- 7.4: 読めない JSON のときは候補なしで起動し、トレイ通知で知らせる。ファイルは上書きしない
+- 7.5: 利用履歴: `%APPDATA%\waypoint\history.json` (9.5.2)
+- 7.6: 別名: `%APPDATA%\waypoint\aliases.json` (9.30)
+- 7.7: `shared.json`: 保存時に `settings` を `%APPDATA%\waypoint\shared.json` へも書く。起動時にあれば `config.json` の `settings` を上書きする。`items` と `variables` は含めない
+- 7.8: 存在しないパスの自動削除: 起動時と 10 分ごとに `folder` / `file` を確かめ、ドライブや共有のルートはあるのに対象が無い項目を削除する。ルートが見えない項目は残す
+  - (未実装) `settings.pruneMissingItems` (既定 `true`) を `false` にすると削除しない
+  - (未実装) 削除する前の `config.json` を `config.pruned.bak` として同じフォルダに 1 世代残す
+  - 削除した項目の名前とパスをログに書く
+  - (未実装) 削除した件数と先頭の項目名をトレイ通知で知らせる
 
 ## 8. 常駐
 
-- 起動するとトレイに常駐する
-- トレイの右クリック: 設定を開く / 設定を再読み込み / 終了
-- 二重起動しない。2 つ目は既存プロセスに Quick Launch を開かせて終わる
-- Windows 起動時の自動実行を切り替えられる
+- 8.1: 起動するとトレイに常駐する
+- 8.2: トレイの左クリックで Quick Launch を開く。右クリックのメニューは、設定を開く / 設定を再読み込み / Azure DevOps の更新 / 自動実行の切り替え / ログを開く / Help / 終了。バージョンを表示し、設定の読み込み失敗・ホットキーの登録失敗・Azure DevOps の更新状況があれば先頭に警告を出す
+- 8.3: 二重起動しない。2 つ目は既存プロセスに Quick Launch を開かせて終わる
+- 8.4: Windows 起動時の自動実行を切り替えられる
 
 ---
 
@@ -101,7 +109,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 - 9.1: ホットキー (既定 `Alt+Space`) で開く
 - 9.11: 黒基調。選択行は青、検索語に一致した部分は下線付き太字
 - 9.12: 各行はアイコン・名前・パンくず・パス。右端に種別 (選択行では Enter の動作)。下端に使えるキーと選択位置 (`3 / 24`)
-- 表示件数は 12〜24 (既定 12)
+- 9.12.2: 表示件数は 12〜24 (既定 12)
 - 9.12.1: 表示するモニターは `primary` (既定) か `cursor`。作業領域の中央に出す
 
 ### 検索
@@ -110,7 +118,11 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 - 9.3: 名前とパンくずに大文字小文字を無視して部分一致。空白区切りは AND
 - 9.4: パスも検索対象にできる (設定)
 - 9.5: 並び順は 完全一致 → 先頭一致 → 単語境界 → 部分一致 → パンくず → パス → あいまい一致。同点はメニュー順
-  - プレフィックスなしの通常検索に、開いているブラウザーのタブも含める。すべての検索語がタイトルに連続して見つかるウィンドウ、同じ条件に当てはまるタブ、その他の候補の順に並べる。別名の完全一致は引き続き先頭に出す
+  - 9.5.1: プレフィックスなしの通常検索に、開いているブラウザーのタブも含める。すべての検索語がタイトルに連続して見つかるウィンドウ、同じ条件に当てはまるタブ、その他の候補の順に並べる。別名の完全一致は引き続き先頭に出す
+  - 9.5.2: 一致の段が同じ候補は、使用履歴で並べる (あいまい一致どうしは、一致の点数が高い順を先に適用し、同点を使用履歴で並べる)。使用回数の多い順、同数なら最後に選んだのが新しい順、選んだことの無い候補はその後ろにメニュー順で並べる。一致の段は使用履歴より優先する (よく使う候補でも、部分一致なら先頭一致の下に出る)
+    - Quick Launch で選んだ候補を `history.json` に記録する。開いているウィンドウ (`w `) はプロセスをまたいでハンドルが変わるため記録しない
+    - 最後に選んでから 1 年たった候補は履歴から外す。上限は 5000 件で、超えた分は最後に選んだのが古いものから外す
+    - Recent / Frequent Folders (エクスプローラーで開いたフォルダの履歴) とは別のデータで、互いに影響しない
 - 9.6: `showBranch` のフォルダは Git ブランチ名を右端に出す
 - 9.27: かなだけの名前は、ローマ字・ひらがな・カタカナのどれで打っても一致する (`disuko-do` → 「ディスコード」)
 
@@ -129,6 +141,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 | `Ctrl+W` (9.8.5) | 選んだウィンドウを閉じる。Quick Launch は開いたまま |
 | `Tab` (9.26) | 選んだフォルダの中へ潜る |
 | `F2` (9.30) | 選んだ候補に別名を付ける |
+| `Ctrl+K` (9.33、未実装) | 選んだ候補に使える操作の一覧を開く |
 
 ### プレフィックス
 
@@ -151,9 +164,12 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 | `ws ` | Windows の設定ページと旧コントロールパネル | 開く | `includeWindowsSettings` | 9.29 |
 | `f ` | Everything の検索結果 | 開く | `includeEverything` | 9.16 |
 | `??` | Web 検索 | 検索結果を開く | `includeWebSearch` | 9.21 |
+| `al ` (未実装) | 付けた別名の一覧 | 実行 | — | 9.30.1 |
 | `az ` | Azure DevOps | Web ページを開く | `azureDevOps.enabled` | 9.18 |
 
 閲覧履歴・Everything・Azure DevOps は、プレフィックスを付けたときだけ検索する。
+
+9.31 (未実装): 入力が `?` の 1 文字だけのときは、上の表のプレフィックスを候補として一覧する。各行に入力・対象・Enter の動作を出し、無効化したプレフィックスは出さない。候補を選ぶと入力欄がそのプレフィックス (`b ` など) に置き換わり、検索を続けられる。続けて `?` を打つと `??` の Web 検索になる。
 
 ### 各プレフィックスの補足
 
@@ -164,6 +180,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
   - 常駐部は Quick Launch を開くたびに、拡張へ一覧の取り直しを頼む。依頼は別スレッドから投げ、表示を待たせない。届いた一覧が前と違えば候補を差し替え、`t ` の表示中なら結果も更新する。送信の失敗やイベントの取りこぼしで一覧が古くなっても、次に開いたときに直る
 - `w `: タイトルとプロセス名で探す (`w chrome`)
 - `k `: waypoint 自身は出さない。終了に失敗してもエラーは出さない
+  - (未実装) 終了するとログオン中の操作を続けられなくなるプロセスは候補に出さない。対象は `explorer.exe` `dwm.exe` `csrss.exe` `winlogon.exe` `wininit.exe` `lsass.exe` `services.exe` `smss.exe` `svchost.exe` `sihost.exe` `ctfmon.exe` と、PID 4 の `System`。一覧は固定で、設定では変えられない
 - `ps `: `wt.exe -d <folder> pwsh`。無ければ Windows PowerShell
 - `ed `: `editorCommand` (既定 `code`) にフォルダを渡す
 - `cc `: フォルダを選ぶと `cc <folder> ` まで補完する。続けてセッション名 (省略可、空白不可) を打って Enter で起動する
@@ -189,7 +206,24 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
   - 候補は別名を付けたときの内容を保存しておき、索引に同じ候補があればそちらの表示名・状態を使う
 - 即時実行はしない。1 行目に出すだけで、実行は `Enter`
 - ウィンドウ・タブ以外の別名は、確定したときに `%APPDATA%\waypoint\aliases.json` へ同期で保存する
-- 管理画面での編集は対象外
+- 管理画面での編集は対象外。一覧と削除は `al ` で行う (9.30.1、未実装)
+- 9.30.1 (未実装): `al ` は別名を付けた候補を一覧する。各行に別名と対象を出し、`al ` の後ろの語で別名と名前を絞り込む。`Enter` で実行、`F2` で別名を編集する (空で保存すると外れる)。対象が消えたウィンドウ・タブは出さない
+
+### 計算 (9.32、未実装)
+
+- 入力全体が数式のとき、計算結果を 1 行目に出す。数式は数値・`+` `-` `*` `/` `%` `^`・括弧・空白だけでできていて、数値を 2 つ以上と演算子を 1 つ以上含むものとする (`12` や `-3` だけでは出さない)
+- `Enter` で結果をクリップボードへコピーして閉じる。`Ctrl+C` も同じ
+- 0 での割り算など計算できない式では候補を出さない。他の候補はいつもどおり 2 行目以降に出す
+- 結果は使用履歴に記録しない。プレフィックス付きの入力とパス入力では計算しない
+- 単位・通貨の換算と関数 (`sqrt` など) は対象外
+
+### 操作の一覧 (9.33、未実装)
+
+- 候補を選んで `Ctrl+K` を押すと、その候補に使える操作を一覧に出す。各行に操作名と、同じ操作を直接呼ぶキー (`Ctrl+C` など) を出す
+- 並べる操作は候補の種別で決める。例: フォルダなら開く・新しいウィンドウで開く・元ウィンドウで開く・中へ潜る・パスをコピー・エクスプローラーで表示・PowerShell で開く・エディターで開く・お気に入りに登録・別名を付ける。アプリなら起動・管理者として実行・パスをコピー・エクスプローラーで表示
+- 操作を選んで `Enter` で実行する。`Esc` で一覧を閉じて元の検索結果へ戻る
+- 一覧の中は文字入力で絞り込める
+- 既存のキー (表「キー」) は変えない。一覧は、キーを覚えていない操作にたどり着く手段として足す
 
 ### パス入力
 
@@ -224,14 +258,20 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
       "includeBookmarks": true,
       "includeBrowserHistory": true,
       "includeApps": true,
+      "includeEditorWorkspaces": true,
       "includeEverything": true,
+      "includeWebSearch": true,
+      "includeWindowsSettings": true,
+      "webSearchEngine": "google",
       "azureDevOps": { "enabled": true, "projects": [] },
+      "includeAzureRecent": true,
       "searchPaths": false,
       "editorCommand": "code",
       "visibleResults": 12,
       "monitor": "primary"
     },
-    "startWithWindows": false
+    "startWithWindows": false,
+    "pruneMissingItems": true
   },
   "items": [
     { "type": "folder", "name": "waypoint", "path": "{Proj}\\waypoint", "open": "reuse", "showBranch": true },
@@ -250,14 +290,39 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 
 | フィールド | 対象 | 内容 |
 |---|---|---|
-| `type` | 全部 | `folder` / `file` / `specialFolder` / `submenu` / `separator` |
+| `type` | 全部 | `folder` / `file` / `specialFolder` / `shell` / `submenu` / `separator` |
 | `name` | 全部 | 表示名 (`separator` は省略可) |
 | `path` | `folder` `file` | パス。変数を使える |
 | `knownFolder` | `specialFolder` | `Downloads`、`Desktop` など |
+| `target` | `shell` | `ShellExecuteW` に渡す名前 (`shell:MyComputerFolder` など) |
 | `items` | `submenu` | 子項目 |
 | `open` | `folder` `specialFolder` | `newWindow` (既定) / `reuse` |
 | `icon` | `folder` `file` | アイコンのパス |
 | `showBranch` | `folder` `submenu` | Git ブランチ名を出す。`submenu` に付けると配下に効く |
+
+`settings.quickLaunch` のフィールド:
+
+| フィールド | 既定 | 内容 |
+|---|---|---|
+| `hotkey` | `Alt+Space` | Quick Launch を開くキー (9.1) |
+| `includeRecentFolders` / `includeFrequentFolders` | `true` | Recent / Frequent Folders を通常検索に含める (9.2) |
+| `includeOpenWindows` | `true` | 開いているウィンドウを含める (9.15) |
+| `includeBookmarks` | `true` | `b ` とブックマークの通常検索 (9.13) |
+| `includeBrowserHistory` | `true` | `h ` (9.17) |
+| `includeApps` | `true` | `a ` とアプリの通常検索 (9.14) |
+| `includeEditorWorkspaces` | `true` | `vs ` (9.23) |
+| `includeEverything` | `true` | `f ` (9.16) |
+| `includeWebSearch` | `true` | `??` (9.21) |
+| `includeWindowsSettings` | `true` | `ws ` (9.29) |
+| `webSearchEngine` | `google` | `google` / `bing` / `duckDuckGo` / `brave` |
+| `azureDevOps` | — | `az ` の設定 ([spec-azure.md](spec-azure.md)) |
+| `includeAzureRecent` | `true` | `az ` の直後に最近開いた Azure 項目を出す (9.18.7) |
+| `searchPaths` | `false` | パスも検索対象にする (9.4) |
+| `editorCommand` | `code` | `ed ` で使うエディター (9.15.3) |
+| `visibleResults` | `12` | 表示件数 12〜24 (9.12.2) |
+| `monitor` | `primary` | `primary` / `cursor` (9.12.1) |
+
+`settings` 直下の `startWithWindows` (既定 `false`) は自動実行 (8.4)、`pruneMissingItems` (既定 `true`、未実装) は存在しないパスの自動削除 (7.8) を切り替える。
 
 ---
 
@@ -266,9 +331,16 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 | 項目 | 目標 |
 |---|---|
 | Quick Launch の表示 | ホットキーから 50ms 以内 |
+| 打鍵ごとの検索 | 1 打鍵あたり 1ms 以内 (実機データ) |
 | 常駐メモリ | 60MB 以下 |
 | 起動 | ログオンから 1.5 秒以内にトレイ常駐 |
 | DPI | Per-Monitor V2 |
 | ダークモード | システムテーマに従う |
 | パス長 | 260 文字超に対応 |
 | ログ | `%APPDATA%\waypoint\log.txt` (起動・設定読み込み・エラー) |
+
+測り方:
+
+- 表示: ホットキーのメッセージ (`WM_HOTKEY` か低レベルフックからの通知) を受けた時点から、Quick Launch の最初の `WM_PAINT` を描き終えた時点まで。この区間を測る手段はまだ無い
+- 打鍵ごとの検索: `cargo test --release --lib -- --ignored --nocapture bench_` の実機データのベンチで測る。合成データ (実機の 20 倍以上の規模) の値では判断しない
+- 起動: `--startup-timing` を付けて起動し、ログに出る区間の時間で測る

@@ -4,7 +4,7 @@ Repository instructions for coding agents. Claude Code reads them via `CLAUDE.md
 
 ## What this is
 
-waypoint is a Rust launcher that runs in the Windows tray. A hotkey, middle-click, or tray click opens a menu or Quick Launch. The launcher grew out of Quick Access Popup-style folder navigation. See `docs/spec.md` FR-9 for Quick Launch search modes and shortcuts.
+waypoint is a Rust launcher that runs in the Windows tray. A hotkey or a tray left-click opens Quick Launch; right-clicking the tray icon opens the tray menu. The launcher grew out of Quick Access Popup-style folder navigation. See `docs/spec.md` FR-9 for Quick Launch search modes and shortcuts.
 
 Single-developer project. No auto-update or localization.
 
@@ -229,18 +229,15 @@ Unhandled exception. System.DllNotFoundException: Dll was not found.
 問題」と誤診した (ACL も展開先も無関係だった)。
 
 ### 低レベルフックはタイムアウトすると黙って外される
-`WH_MOUSE_LL` のコールバック応答がレジストリの `LowLevelHooksTimeout`（既定 300ms）を超えると、Windows はフックを**通知なく解除する**。以後トリガーが効かなくなり、再現しづらい不具合になる。
+`WH_KEYBOARD_LL` などの低レベルフックのコールバック応答がレジストリの `LowLevelHooksTimeout`（既定 300ms）を超えると、Windows はフックを**通知なく解除する**。以後トリガーが効かなくなり、再現しづらい不具合になる。
 
-→ **フック内では判定のみ行う。** メニュー構築と表示は `PostMessage` した先で実行する。
+→ **フック内では判定のみ行う。** Quick Launch の表示は `PostMessage` した先で実行する。
 
 ### TrackPopupMenuEx の前に SetForegroundWindow が要る
-呼び出し元ウィンドウが最前面でないと、メニュー外をクリックしてもメニューが閉じない。Win32 の古典的なハマりどころ。`src/tray.rs` の `track_menu()` が既にこの順序で書いてある。
+呼び出し元ウィンドウが最前面でないと、メニュー外をクリックしてもメニューが閉じない。Win32 の古典的なハマりどころ。トレイメニュー (`src/tray/actions.rs::track_tray_menu`) が既にこの順序で書いてある。
 
 ### 元ウィンドウのハンドルはトリガー時点で保持する
-メニューを表示した瞬間に自分が最前面になるため、「元のエクスプローラーのフォルダを変更する」(`reuse`) の対象を見失う。トリガー検出の時点で `GetForegroundWindow` の結果を保存しておくこと。
-
-### 中ボタンの横取りは他アプリを壊す
-無条件に奪うと、ブラウザのオートスクロールとリンクの新規タブオープンが機能しなくなる。**除外プロセス一覧 (FR-1.4) とドラッグ判定 (FR-1.5) は最初の実装に含める。** 後付けにすると設計の作り直しになる。
+Quick Launch を表示した瞬間に自分が最前面になるため、「元のエクスプローラーのフォルダを変更する」(`reuse`) の対象を見失う。トリガー検出の時点で `GetForegroundWindow` の結果を保存しておくこと。
 
 ### GetLastError は Win32 呼び出しの「直後」に読む
 `CreateMutexW` の直後は 183 (`ERROR_ALREADY_EXISTS`) だが、`Result` を分解するだけで
@@ -263,7 +260,7 @@ abandoned 状態で残り、次の起動が待たされて無応答になる。�
 Windows 11 では Widgets が予約済みで `RegisterHotKey` が「既に登録されています」で
 失敗する環境がある (`Win+Q` も検索が予約) 。実測で確認済み。
 
-**失敗した場合は `WH_KEYBOARD_LL` で横取りする** (FR-1.2.1、`src/trigger.rs`) 。
+**失敗した場合は `WH_KEYBOARD_LL` で横取りする** (`src/trigger.rs`) 。
 低レベルフックは OS のホットキー処理より手前で打鍵を受け取るため、既に他が
 握っているキーでも上書きできる。`--selftest` の `hotkey="..":native|hook|failed`
 でどちらの経路か分かる。`failed` はキー指定が不正な場合だけで、そのときは
@@ -298,9 +295,9 @@ DevDeck 側のスキーマ変更で読み取りが恒常的に失敗するよう
 ### その他
 - `TrackPopupMenuEx` の座標は**物理ピクセル**。Per-Monitor V2 を宣言済み (`main.rs`)、DPI 変換は 1 箇所に閉じ込める。
 - 管理者権限で動くアプリのウィンドウにはフックもメッセージも届かない (UIPI)。仕様として受け入れ、対応しない。
-- ネットワークパスの存在確認はメニュー表示を固めうる。非同期にし、結果が返るまでは通常表示。
+- ネットワークパスの存在確認は Quick Launch の表示を固めうる。非同期にし、結果が返るまでは通常表示。
 - COM (エクスプローラー操作) は `CoInitializeEx(COINIT_APARTMENTTHREADED)` が必要。UI スレッドから呼ぶ。
-- フックプロシージャは `unsafe extern "system"`。`LPARAM` → `MSLLHOOKSTRUCT` は生ポインタ参照になるので `unsafe` の範囲を最小に閉じる。
+- フックプロシージャは `unsafe extern "system"`。`LPARAM` → `KBDLLHOOKSTRUCT` は生ポインタ参照になるので `unsafe` の範囲を最小に閉じる。
 
 ## Reference implementations
 
@@ -323,8 +320,9 @@ DevDeck 側のスキーマ変更で読み取りが恒常的に失敗するよう
 
 ## Current state
 
-トレイ常駐、フォルダメニュー、設定画面、Quick Launch を実装済み。トリガーからフォルダを
-開く操作と Quick Launch の検索は実機で確認済み。機能の詳細は `docs/spec.md` の FR-1〜9、
+トレイ常駐、設定画面、Quick Launch を実装済み。中ボタンのトリガーとフォルダメニューは廃止した。
+Quick Launch からフォルダを開く操作と検索は実機で確認済み。機能の詳細は `docs/spec.md` の FR-3〜9
+(FR-1・2 は欠番、「(未実装)」と付いた要件はコードがまだ無い)、
 検索プレフィックスとキー操作は `help/index.html` を参照。
 
 ## 主要モジュール
@@ -334,7 +332,7 @@ DevDeck 側のスキーマ変更で読み取りが恒常的に失敗するよう
 
 | バイナリ | エントリポイント | 役割 |
 |---|---|---|
-| `waypoint.exe` | `src/main.rs` | 常駐本体。トレイ・トリガー・メニュー表示・Quick Launch 検索・全 IPC の受け口 |
+| `waypoint.exe` | `src/main.rs` | 常駐本体。トレイ・ホットキー・Quick Launch の検索と表示・全 IPC の受け口 |
 | `waypoint-settings.exe` | `clients/settings/Waypoint.Settings.csproj` | 設定エディター (FR-6)。C# + WPF (.NET 8)、保存後に `PostMessage` で常駐部へ通知。`--bookmarks` で Edge のお気に入り編集画面 (FR-6.16) を開く |
 | tab host | `src/tab_host_main.rs` | Chrome / Edge Native Messaging host。stdin/stdout を常駐部の `WM_COPYDATA` へ中継するだけ |
 | bookmark host | `src/bookmark_host_main.rs` | Edge のお気に入り編集用 Native Messaging host (FR-6.17)。stdin/stdout を編集画面の名前付きパイプ (`\\.\pipe\waypoint-bookmarks`) へ中継するだけ。読みと書きを同時に流すため overlapped I/O で開く |
@@ -378,7 +376,7 @@ DevDeck 側のスキーマ変更で読み取りが恒常的に失敗するよう
 | `apps.rs` | スタートメニューショートカット (`.lnk`) の列挙 (`a ` プレフィックス) |
 | `agent_sessions.rs` | Claude Code / Codex の過去セッションの読み取り (`cs ` プレフィックス)。Quick Launch の表示時にバックグラウンドで読む |
 | `help.rs` | 機能一覧 Help ページ (`help\index.html`、exe の隣) を開く (FR-9.22) |
-| `hotkey_capture.rs` / `trigger.rs` | ホットキー登録・`WH_KEYBOARD_LL` / `WH_MOUSE_LL` フック |
+| `hotkey_capture.rs` / `trigger.rs` | ホットキー登録・`WH_KEYBOARD_LL` フック |
 | `tray/` | トレイアイコン・トレイメニュー |
 | `icon/` | アイコン取得・拡縮 (`SHIL_*` の選び分け) |
 
