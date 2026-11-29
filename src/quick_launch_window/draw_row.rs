@@ -13,7 +13,7 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 
 use super::azure_detail::{DOT, azure_detail};
 use super::azure_tile::draw_azure_tile;
-use super::badge::{action_tag_color, action_verb, azure_tile, entry_tag};
+use super::badge::{azure_tile, entry_tag};
 use super::draw::{draw_text, draw_text_path, measured_width};
 use super::draw_icons::{
     FaviconFallback, draw_command_icon, draw_favicon_icon, draw_path_icon, draw_window_icon,
@@ -23,8 +23,8 @@ use super::layout::scale;
 use super::row_parts::{TagStyle, draw_section_header, draw_tag_right_aligned};
 use super::{
     ACCENT, BACKGROUND, BRANCH_BORDER, BRANCH_TEXT, SELECTED_BG, SELECTED_HIGHLIGHT,
-    SELECTED_TAG_BORDER, SELECTED_TEXT_MUTED, SELECTED_TEXT_SECONDARY, STATE, TAG_BG, TAG_RIGHT,
-    TEXT_LEFT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    SELECTED_TAG_BORDER, SELECTED_TEXT_MUTED, SELECTED_TEXT_SECONDARY, STATE, TAG_RIGHT, TEXT_LEFT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::quick_launch::{Action, Entry};
 
@@ -50,7 +50,7 @@ pub(super) unsafe fn draw_list_item(draw: &DRAWITEMSTRUCT) {
     if draw.itemID == u32::MAX {
         return;
     }
-    let Some((row, entry, empty_message, fonts, dpi, badge, highlight_term, count, sectioned)) =
+    let Some((row, entry, empty_message, fonts, dpi, badge, highlight_term, count)) =
         STATE.with(|state| {
             let state = state.borrow();
             let row = state.rows.get(draw.itemID as usize).copied()?;
@@ -77,10 +77,6 @@ pub(super) unsafe fn draw_list_item(draw: &DRAWITEMSTRUCT) {
                 state.badge,
                 state.highlight_term.clone(),
                 count,
-                state
-                    .rows
-                    .iter()
-                    .any(|row| matches!(row, super::RowKind::Header(_))),
             ))
         })
     else {
@@ -157,8 +153,7 @@ pub(super) unsafe fn draw_list_item(draw: &DRAWITEMSTRUCT) {
         }
 
         draw_entry_icon(draw, &entry, badge, selected, dpi, fonts.name);
-        let text_right =
-            draw_trailing_tags(draw, &entry, badge, selected, sectioned, dpi, fonts.tag);
+        let text_right = draw_trailing_tags(draw, &entry, badge, selected, dpi, fonts.tag);
 
         SetBkMode(draw.hDC, TRANSPARENT);
         let text_left = draw.rcItem.left + scale(TEXT_LEFT, dpi);
@@ -330,18 +325,15 @@ unsafe fn draw_entry_icon(
     }
 }
 
-/// 行の右端に、種別タグ (選択行では Enter で起きること) と Git ブランチを
+/// 行の右端に、種別タグと Git ブランチを
 /// 右から順に描き、名前・詳細テキストが使える右端の x 座標を返す。
 /// ブランチは旧描画では名前の後ろに `[main]` と連結していたが、
 /// 長い名前だと省略記号で消えるため独立したタグにした。
-/// 区分見出し付きの一覧 (`sectioned`) では、種別は見出しが既に示しているので
-/// 非選択行の種別タグを省き、その幅を詳細行 (パス) に回す。
 unsafe fn draw_trailing_tags(
     draw: &DRAWITEMSTRUCT,
     entry: &Entry,
     badge: Option<&str>,
     selected: bool,
-    sectioned: bool,
     dpi: u32,
     font: Option<HFONT>,
 ) -> i32 {
@@ -351,30 +343,9 @@ unsafe fn draw_trailing_tags(
     };
     let row_bg = if selected { SELECTED_BG } else { BACKGROUND };
     unsafe {
-        let (label, style) = if selected {
-            (
-                action_verb(&entry.action),
-                TagStyle {
-                    fill: row_bg,
-                    border: row_bg,
-                    text: SELECTED_TEXT_SECONDARY,
-                },
-            )
-        } else {
-            (
-                entry_tag(entry, badge),
-                TagStyle {
-                    fill: TAG_BG,
-                    border: TAG_BG,
-                    text: action_tag_color(&entry.action),
-                },
-            )
-        };
-        let mut left = if selected || !sectioned {
-            draw_tag_right_aligned(draw.hDC, label, text_right, draw.rcItem, dpi, font, style)
-        } else {
-            text_right + scale(8, dpi)
-        };
+        let (label, style) = entry_tag(entry, badge);
+        let mut left =
+            draw_tag_right_aligned(draw.hDC, label, text_right, draw.rcItem, dpi, font, style);
         if let Some(branch) = entry.branch.as_deref() {
             let style = if selected {
                 TagStyle {

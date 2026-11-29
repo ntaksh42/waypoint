@@ -5,6 +5,10 @@ use super::super::badge::{
     shows_live_search_hint, work_item_style,
 };
 use super::super::draw_row::section_count;
+use super::super::{
+    APP_TAG_COLORS, FOLDER_TAG_COLORS, KILL_TAG_COLORS, LINK_TAG_COLORS, PR_TAG_COLORS,
+    WINDOW_TAG_COLORS,
+};
 use crate::azure_devops::WorkItemTypeStyle;
 use crate::quick_launch::Action;
 
@@ -50,29 +54,67 @@ fn azure_urls_use_distinct_icons_only_in_azure_mode() {
 
 #[test]
 fn action_tags_name_the_candidate_kind() {
-    assert_eq!(action_tag(&Action::LaunchApp, None, r"C:\x.lnk"), "App");
-    assert_eq!(action_tag(&Action::FocusWindow(1), None, ""), "Window");
+    assert_eq!(action_tag(&Action::LaunchApp, None, r"C:\x.lnk").0, "App");
+    assert_eq!(action_tag(&Action::FocusWindow(1), None, "").0, "Window");
+    let tab = Action::FocusBrowserTab(crate::browser_tabs::TabTarget {
+        browser: crate::browser_tabs::Browser::Chrome,
+        tab_id: 1,
+        window_id: 1,
+        url: "https://example.com/".into(),
+        source: None,
+        focus_only: false,
+    });
+    assert_eq!(action_tag(&tab, None, "").0, "Tab");
     assert_eq!(
-        action_tag(&Action::KillProcess(4), Some("KILL"), ""),
+        action_tag(&Action::KillProcess(4), Some("KILL"), "").0,
         "Kill"
     );
     // `cc ` のフォルダ候補 (path を持つ ReplaceQuery) はフォルダとして見せる
     assert_eq!(
-        action_tag(&Action::ReplaceQuery("cc x".into()), None, r"E:\x"),
+        action_tag(&Action::ReplaceQuery("cc x".into()), None, r"E:\x").0,
         "Folder"
     );
     assert_eq!(
-        action_tag(&Action::ReplaceQuery("az pr ".into()), None, ""),
+        action_tag(&Action::ReplaceQuery("az pr ".into()), None, "").0,
         "Command"
     );
+}
+
+#[test]
+fn candidate_tags_use_their_kind_color() {
+    for (action, expected) in [
+        (Action::FocusWindow(1), WINDOW_TAG_COLORS),
+        (
+            Action::OpenFolder(crate::config::OpenMode::NewWindow),
+            FOLDER_TAG_COLORS,
+        ),
+        (
+            Action::OpenUrl("https://example.com/".into()),
+            LINK_TAG_COLORS,
+        ),
+        (Action::LaunchApp, APP_TAG_COLORS),
+        (Action::KillProcess(1), KILL_TAG_COLORS),
+    ] {
+        let (_, style) = action_tag(&action, None, "");
+        assert_eq!(
+            (style.fill, style.border, style.text),
+            (expected.0, expected.0, expected.1)
+        );
+    }
+    let (_, style) = action_tag(
+        &Action::OpenUrl(PR_URL.into()),
+        Some("AZURE DEVOPS"),
+        PR_URL,
+    );
+    assert_eq!((style.fill, style.text), PR_TAG_COLORS);
 }
 
 #[test]
 fn azure_candidates_are_tagged_by_url_only_in_azure_mode() {
     let url = "https://dev.azure.com/org/project/_git/repo/pullrequest/42";
     let action = Action::OpenUrl(url.into());
-    assert_eq!(action_tag(&action, Some("AZURE DEVOPS"), url), "PR");
-    assert_eq!(action_tag(&action, Some("BOOKMARKS"), url), "Link");
+    assert_eq!(action_tag(&action, Some("AZURE DEVOPS"), url).0, "PR");
+    assert_eq!(action_tag(&action, Some("BOOKMARKS"), url).0, "Link");
     for (url, tag) in [
         (
             "https://dev.azure.com/org/project/_workitems/create/Bug",
@@ -84,14 +126,14 @@ fn azure_candidates_are_tagged_by_url_only_in_azure_mode() {
         ),
     ] {
         assert_eq!(
-            action_tag(&Action::OpenUrl(url.into()), Some("AZURE DEVOPS"), url),
+            action_tag(&Action::OpenUrl(url.into()), Some("AZURE DEVOPS"), url).0,
             tag
         );
     }
 }
 
 #[test]
-fn selected_row_verbs_describe_what_enter_does() {
+fn footer_verbs_describe_what_enter_does() {
     assert_eq!(action_verb(&Action::FocusWindow(1)), "Switch \u{21B5}");
     assert_eq!(action_verb(&Action::LaunchApp), "Launch \u{21B5}");
     assert_eq!(action_verb(&Action::KillProcess(4)), "Kill \u{21B5}");
@@ -305,7 +347,7 @@ fn azure_tiles_use_metadata_in_normal_search_and_fall_back_to_the_url_in_azure_m
     let tile = azure_tile(Some("AZURE DEVOPS"), &without_meta).unwrap();
     assert_eq!(tile.glyph, "⇄");
     assert!(tile.marker.is_none() && !tile.closed);
-    assert_eq!(entry_tag(&without_meta, None), "Link");
+    assert_eq!(entry_tag(&without_meta, None).0, "Link");
     assert!(azure_tile(None, &without_meta).is_none());
 }
 
@@ -319,7 +361,7 @@ fn normal_search_tags_azure_results_by_kind() {
         (Kind::Project, "Project"),
     ] {
         let entry = azure_entry(meta(kind, None, ""), "https://dev.azure.com/org/project");
-        assert_eq!(entry_tag(&entry, None), tag);
+        assert_eq!(entry_tag(&entry, None).0, tag);
     }
 }
 

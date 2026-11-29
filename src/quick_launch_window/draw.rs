@@ -4,14 +4,15 @@ use super::badge::{badge_color, shows_live_search_hint};
 use super::draw_icons::backdrop_tint;
 use super::layout::{scale, weekday_label};
 use super::{
-    ACCENT, BADGE_WIDTH, EDIT_HEIGHT, PADDING, SEARCH_ICON, STATE, SURFACE, SURFACE_BORDER,
-    SURFACE_HOVER, TEXT_MUTED,
+    ACCENT, BADGE_WIDTH, EDIT_HEIGHT, PADDING, SEARCH_ICON, STATE, SURFACE_BORDER, SURFACE_HOVER,
+    TEXT_MUTED,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
-    DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, Ellipse, EndPaint,
-    FillRect, HDC, HFONT, LineTo, MoveToEx, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject,
+    BS_SOLID, BeginPaint, CreatePen, CreateSolidBrush, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, Ellipse,
+    EndPaint, ExtCreatePen, FillRect, GetStockObject, HDC, HFONT, LOGBRUSH, LineTo, MoveToEx,
+    NULL_BRUSH, PAINTSTRUCT, PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_SOLID, RoundRect, SelectObject,
     SetBkMode, SetTextColor, TRANSPARENT,
 };
 
@@ -120,15 +121,25 @@ pub(super) fn paint_window(window: HWND) {
 /// 検索窓の左端に虫眼鏡を描く。入力欄はこの幅だけ右へずらしてある
 /// (`SEARCH_ICON_WIDTH`、dispatch.rs の WM_SIZE)。
 unsafe fn draw_search_icon(hdc: HDC, search: RECT, dpi: u32) {
+    let radius = scale(7, dpi);
+    let center_x = search.left + scale(16, dpi);
+    let center_y = (search.top + search.bottom) / 2 - scale(2, dpi);
+    let diagonal = scale(5, dpi);
+    let end = diagonal + scale(5, dpi);
+    let stroke = LOGBRUSH {
+        lbStyle: BS_SOLID,
+        lbColor: SEARCH_ICON,
+        lbHatch: 0,
+    };
     unsafe {
-        let radius = scale(6, dpi);
-        let center_x = search.left + scale(17, dpi);
-        let center_y = (search.top + search.bottom) / 2 - scale(1, dpi);
-        let pen = CreatePen(PS_SOLID, scale(2, dpi), SEARCH_ICON);
-        // 円の内側は検索窓の地で塗り、輪だけが見えるようにする
-        let brush = CreateSolidBrush(SURFACE);
+        let pen = ExtCreatePen(
+            PS_GEOMETRIC | PS_ENDCAP_ROUND | PS_SOLID,
+            scale(2, dpi) as u32,
+            &stroke,
+            None,
+        );
         let old_pen = SelectObject(hdc, pen.into());
-        let old_brush = SelectObject(hdc, brush.into());
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         let _ = Ellipse(
             hdc,
             center_x - radius,
@@ -136,18 +147,11 @@ unsafe fn draw_search_icon(hdc: HDC, search: RECT, dpi: u32) {
             center_x + radius,
             center_y + radius,
         );
-        // 柄は円の右下 45 度から伸ばす (半径 / √2 ≒ 0.7)
-        let edge = radius * 7 / 10;
-        let _ = MoveToEx(hdc, center_x + edge, center_y + edge, None);
-        let _ = LineTo(
-            hdc,
-            center_x + edge + scale(4, dpi),
-            center_y + edge + scale(4, dpi),
-        );
+        let _ = MoveToEx(hdc, center_x + diagonal, center_y + diagonal, None);
+        let _ = LineTo(hdc, center_x + end, center_y + end);
         SelectObject(hdc, old_pen);
         SelectObject(hdc, old_brush);
         let _ = DeleteObject(pen.into());
-        let _ = DeleteObject(brush.into());
     }
 }
 

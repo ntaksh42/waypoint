@@ -54,7 +54,7 @@ fn footer_hints_follow_the_selected_candidate() {
     assert_eq!(
         footer_hints(Some(&window)),
         [
-            ("\u{21B5}", "Switch"),
+            ("\u{21B5}", "Switch to window"),
             ("Ctrl+W", "Close window"),
             ("F2", "Alias"),
         ]

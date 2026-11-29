@@ -29,14 +29,16 @@ const REVEAL: (&str, &str) = ("Ctrl+E", "Reveal");
 const FAVORITE: (&str, &str) = ("Ctrl+Shift+\u{21B5}", "Favorite");
 
 /// 選択中の候補 `entry` で使えるキー操作を、左から並べる順に返す。
-/// 先頭は必ず Enter (選択行の右端に出す動詞と同じ語)。候補が無ければ空。
+/// 先頭は Enter で行う操作。候補が無ければ空。
 pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static str)> {
     let Some(entry) = entry else {
         return Vec::new();
     };
-    let verb = action_verb(&entry.action)
-        .trim_end_matches(ENTER)
-        .trim_end();
+    let verb = match &entry.action {
+        Action::FocusWindow(_) => "Switch to window",
+        Action::FocusBrowserTab(_) => "Switch to tab",
+        action => action_verb(action).trim_end_matches(ENTER).trim_end(),
+    };
     let mut hints = vec![(ENTER, verb)];
     let has_path = !entry.path.is_empty();
     match &entry.action {

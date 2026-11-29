@@ -37,7 +37,7 @@ pub(crate) const ICON_LEFT: i32 = 12;
 pub(crate) const ICON_TEXT_GAP: i32 = 10;
 /// テキストの開始位置 (行の左端からの距離)。
 pub(crate) const TEXT_LEFT: i32 = ICON_LEFT + ICON_SIZE + ICON_TEXT_GAP;
-/// 行の右端に置くタグ (種別・ブランチ・実行操作) の右余白。
+/// 行の右端に置くタグの右余白。
 pub(crate) const TAG_RIGHT: i32 = 12;
 
 pub(crate) const BACKGROUND: COLORREF = rgb(17, 17, 17);
@@ -45,7 +45,7 @@ pub(crate) const SURFACE: COLORREF = rgb(28, 28, 28);
 /// 検索窓の縁取り。塗り (SURFACE) と同系だと輪郭が消えるため、はっきり明るくする。
 pub(crate) const SURFACE_BORDER: COLORREF = rgb(74, 74, 74);
 /// 検索窓左端の虫眼鏡。
-pub(crate) const SEARCH_ICON: COLORREF = rgb(154, 154, 154);
+pub(crate) const SEARCH_ICON: COLORREF = rgb(200, 206, 214);
 pub(crate) const SURFACE_HOVER: COLORREF = rgb(44, 41, 38);
 /// 選択行の塗り。旧実装は枠線 + 左端のアクセントバーで示していたが、
 /// 選択位置を一目で追えるよう行全体を青で塗りつぶす方式へ変えた。
@@ -73,13 +73,18 @@ pub(crate) const SELECTED_HIGHLIGHT: COLORREF = rgb(201, 236, 255);
 pub(crate) const HEADER_TEXT: COLORREF = rgb(154, 154, 154);
 /// セクション見出しのラベル右に引く区切り線。
 pub(crate) const HEADER_RULE: COLORREF = rgb(42, 42, 42);
-/// 行の右端に出す種別タグの地と文字。
-pub(crate) const TAG_BG: COLORREF = rgb(38, 38, 38);
-pub(crate) const TAG_TEXT: COLORREF = rgb(181, 181, 181);
+/// 通常検索でよく並ぶ種類と、警告が必要な種類のタグ色。
+pub(crate) const WINDOW_TAG_COLORS: (COLORREF, COLORREF) = (rgb(80, 96, 118), rgb(245, 247, 255));
+pub(crate) const TAB_TAG_COLORS: (COLORREF, COLORREF) = (rgb(33, 198, 233), rgb(8, 37, 47));
+pub(crate) const FOLDER_TAG_COLORS: (COLORREF, COLORREF) = (rgb(255, 189, 56), rgb(42, 27, 5));
+pub(crate) const PR_TAG_COLORS: (COLORREF, COLORREF) = (rgb(118, 82, 207), rgb(255, 255, 255));
+pub(crate) const LINK_TAG_COLORS: (COLORREF, COLORREF) = (rgb(104, 212, 167), rgb(11, 44, 34));
+pub(crate) const APP_TAG_COLORS: (COLORREF, COLORREF) = (rgb(67, 97, 207), rgb(255, 255, 255));
+pub(crate) const KILL_TAG_COLORS: (COLORREF, COLORREF) = (rgb(166, 56, 70), rgb(255, 255, 255));
 /// Git ブランチのタグ (枠線と文字)。
 pub(crate) const BRANCH_BORDER: COLORREF = rgb(60, 90, 72);
 pub(crate) const BRANCH_TEXT: COLORREF = rgb(143, 199, 162);
-/// 選択行の上に出すタグ (ブランチ・実行操作) の枠線。
+/// 選択行の上に出すブランチタグの枠線。
 pub(crate) const SELECTED_TAG_BORDER: COLORREF = rgb(110, 156, 192);
 /// 操作ヒント帯の地・上端の区切り線・文字・キー表記の枠線とその文字。
 pub(crate) const FOOTER_BG: COLORREF = rgb(24, 24, 24);

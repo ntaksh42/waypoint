@@ -4,7 +4,11 @@ use windows::Win32::Foundation::COLORREF;
 
 use super::azure_marker::marker_for;
 use super::azure_tile::AzureTile;
-use super::{ACCENT, TAG_TEXT, rgb};
+use super::row_parts::TagStyle;
+use super::{
+    ACCENT, APP_TAG_COLORS, FOLDER_TAG_COLORS, KILL_TAG_COLORS, LINK_TAG_COLORS, PR_TAG_COLORS,
+    TAB_TAG_COLORS, WINDOW_TAG_COLORS, rgb,
+};
 use std::borrow::Cow;
 
 use crate::azure_devops::{Kind, WorkItemTypeStyle};
@@ -32,58 +36,73 @@ pub(super) fn shows_live_search_hint(badge: Option<&str>) -> bool {
 /// 候補行の右端に出す種別タグ。アイコンだけでは見分けにくい
 /// (フォルダ・ファイル・URL がどれも似た見た目になる) ため、文字で補う。
 /// Azure DevOps 候補はメタデータを使い、`az ` の作成候補は URL から判定する。
-pub(super) fn entry_tag(entry: &Entry, badge: Option<&str>) -> &'static str {
+pub(super) fn entry_tag(entry: &Entry, badge: Option<&str>) -> CandidateTag {
     if let Some(meta) = &entry.azure {
         return azure_kind_tag(meta.kind);
     }
     action_tag(&entry.action, badge, &entry.path)
 }
 
-pub(super) fn action_tag(action: &Action, badge: Option<&str>, path: &str) -> &'static str {
+pub(super) fn action_tag(action: &Action, badge: Option<&str>, path: &str) -> CandidateTag {
     if let Some(kind) = azure_icon_kind(badge, path) {
         return azure_kind_tag(kind);
     }
     match action {
-        Action::OpenFolder(_) => "Folder",
-        Action::FocusWindow(_) => "Window",
-        Action::FocusBrowserTab(_) => "Tab",
-        Action::OpenUrl(_) => "Link",
-        Action::OpenWithDefaultHandler => "File",
-        Action::LaunchApp => "App",
-        Action::OpenWindowsSetting => "Setting",
-        Action::OpenInTerminal => "Terminal",
-        Action::OpenInEditor(_) => "Editor",
-        Action::OpenEditorWorkspace(_, uri, _) if uri.starts_with("vscode-remote://") => "Remote",
-        Action::OpenEditorWorkspace(..) => "Workspace",
-        Action::OpenClaudeCode(_) => "Claude Code",
-        Action::OpenCodex => "Codex",
-        Action::ResumeAgentSession(agent, _) => agent.label(),
-        // `cc ` のフォルダ候補は path を持つ ReplaceQuery (draw_row.rs 参照)
-        Action::ReplaceQuery(_) if !path.is_empty() => "Folder",
+        Action::OpenFolder(_) => tag("Folder", FOLDER_TAG_COLORS),
+        Action::FocusWindow(_) => tag("Window", WINDOW_TAG_COLORS),
+        Action::FocusBrowserTab(_) => tag("Tab", TAB_TAG_COLORS),
+        Action::OpenUrl(_) => tag("Link", LINK_TAG_COLORS),
+        Action::OpenWithDefaultHandler => tag("File", (rgb(220, 170, 119), DARK_TAG_TEXT)),
+        Action::LaunchApp => tag("App", APP_TAG_COLORS),
+        Action::OpenWindowsSetting => tag("Setting", (rgb(39, 104, 137), LIGHT_TAG_TEXT)),
+        Action::OpenInTerminal => tag("Terminal", (rgb(74, 204, 125), DARK_TAG_TEXT)),
+        Action::OpenInEditor(_) => tag("Editor", (rgb(88, 71, 166), LIGHT_TAG_TEXT)),
+        Action::OpenEditorWorkspace(_, uri, _) if uri.starts_with("vscode-remote://") => {
+            tag("Remote", (rgb(37, 107, 123), LIGHT_TAG_TEXT))
+        }
+        Action::OpenEditorWorkspace(..) => tag("Workspace", (rgb(163, 139, 225), DARK_TAG_TEXT)),
+        Action::OpenClaudeCode(_)
+        | Action::ResumeAgentSession(crate::agent_sessions::Agent::ClaudeCode, _) => {
+            tag("Claude Code", (rgb(219, 136, 95), DARK_TAG_TEXT))
+        }
+        Action::OpenCodex | Action::ResumeAgentSession(crate::agent_sessions::Agent::Codex, _) => {
+            tag("Codex", (rgb(25, 108, 96), LIGHT_TAG_TEXT))
+        }
+        // cc のフォルダ候補は path を持つ ReplaceQuery。
+        Action::ReplaceQuery(_) if !path.is_empty() => tag("Folder", FOLDER_TAG_COLORS),
         Action::ReplaceQuery(_)
         | Action::AzureOptimize
         | Action::OpenSettings
         | Action::OpenBookmarkEditor
         | Action::OpenHelp
-        | Action::OpenTabSetupGuide => "Command",
+        | Action::OpenTabSetupGuide => tag("Command", (rgb(140, 176, 114), DARK_TAG_TEXT)),
         Action::AzureLiveWorkItemSearch { .. }
         | Action::AzureLivePullRequestSearch { .. }
-        | Action::AzureLivePipelineSearch { .. } => "Search",
-        Action::WebSearch => "Web",
-        Action::KillProcess(_) => "Kill",
+        | Action::AzureLivePipelineSearch { .. } => {
+            tag("Search", (rgb(124, 187, 220), DARK_TAG_TEXT))
+        }
+        Action::WebSearch => tag("Web", (rgb(23, 119, 136), LIGHT_TAG_TEXT)),
+        Action::KillProcess(_) => tag("Kill", KILL_TAG_COLORS),
     }
 }
 
-/// 種別タグの文字色。kill は確認なしの即時破壊操作 (FR-9.15.2) なので、
-/// モードバッジと同じ警告色にして誤操作に気付けるようにする。
-pub(super) fn action_tag_color(action: &Action) -> COLORREF {
-    match action {
-        Action::KillProcess(_) => badge_color("KILL"),
-        _ => TAG_TEXT,
-    }
+pub(super) type CandidateTag = (&'static str, TagStyle);
+
+const LIGHT_TAG_TEXT: COLORREF = rgb(255, 255, 255);
+const DARK_TAG_TEXT: COLORREF = rgb(26, 33, 40);
+
+fn tag(label: &'static str, (fill, text): (COLORREF, COLORREF)) -> CandidateTag {
+    (
+        label,
+        TagStyle {
+            fill,
+            border: fill,
+            text,
+        },
+    )
 }
 
-/// 選択行の右端に種別タグの代わりに出す、Enter で起きることの説明。
+/// 操作ヒント帯に出す、Enter で起きることの説明。
 pub(super) fn action_verb(action: &Action) -> &'static str {
     match action {
         Action::FocusWindow(_) | Action::FocusBrowserTab(_) => "Switch \u{21B5}",
@@ -110,12 +129,12 @@ pub(super) fn action_verb(action: &Action) -> &'static str {
     }
 }
 
-fn azure_kind_tag(kind: Kind) -> &'static str {
+fn azure_kind_tag(kind: Kind) -> CandidateTag {
     match kind {
-        Kind::PullRequest => "PR",
-        Kind::WorkItem => "Work Item",
-        Kind::Pipeline => "Pipeline",
-        Kind::Project => "Project",
+        Kind::PullRequest => tag("PR", PR_TAG_COLORS),
+        Kind::WorkItem => tag("Work Item", (rgb(103, 168, 248), DARK_TAG_TEXT)),
+        Kind::Pipeline => tag("Pipeline", (rgb(159, 216, 87), DARK_TAG_TEXT)),
+        Kind::Project => tag("Project", (rgb(120, 200, 208), DARK_TAG_TEXT)),
     }
 }
 
