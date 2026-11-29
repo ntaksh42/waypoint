@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "waypoint"
-version = "0.3.55"
+version = "0.3.56"
 dependencies = [
  "base64",
  "dirs",

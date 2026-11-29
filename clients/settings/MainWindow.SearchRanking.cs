@@ -55,7 +55,7 @@ public partial class MainWindow
     {
         quick["searchRanking"] = TagOf(SearchRankingChoice, DefaultSearchRanking);
         var order = new JsonArray();
-        foreach (var source in _searchSources) order.Add(source.Key);
+        foreach (var source in _searchSources) order.Add((JsonNode?)source.Key);
         quick["searchSourceOrder"] = order;
     }
 
