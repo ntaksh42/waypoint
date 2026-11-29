@@ -36,6 +36,18 @@ pub(super) fn word_start_before(text: &[u16], cursor: usize) -> usize {
     start
 }
 
+/// Edit のカーソルを `position` (UTF-16 単位) に置く。
+pub(super) fn place_cursor(edit: HWND, position: usize) {
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            edit,
+            EM_SETSEL,
+            Some(WPARAM(position)),
+            Some(LPARAM(position as isize)),
+        );
+    }
+}
+
 /// Edit の選択範囲 (開始, 終了) を文字単位で返す。
 fn selection_range(edit: HWND) -> (u32, u32) {
     let mut sel_start = 0u32;
@@ -165,6 +177,15 @@ pub(super) fn entry_at_row(state: &super::State, row: usize) -> Option<Entry> {
 }
 
 pub(super) fn queue_selected() {
+    queue(None);
+}
+
+/// 選択中の候補を、action を差し替えて実行する (操作一覧、FR-9.33)。
+pub(super) fn queue_selected_as(action: Action) {
+    queue(Some(action));
+}
+
+fn queue(replacement: Option<Action>) {
     // LB_GETCURSEL は SendMessageW。借用の外で読んでおく
     let list = STATE.with(|state| state.borrow().list);
     let selected = current_selection(list);
@@ -181,6 +202,9 @@ pub(super) fn queue_selected() {
     let selected = STATE.with(|state| {
         let mut state = state.borrow_mut();
         let mut entry = selected.and_then(|row| entry_at_row(&state, row))?;
+        if let Some(action) = replacement {
+            entry.action = action;
+        }
         if matches!(entry.action, Action::FocusWindow(_))
             && !state.index.aliases.live.is_empty()
             && state.previous_query.as_ref().is_some_and(|query| {
@@ -333,6 +357,11 @@ pub(super) fn copy_selected_path() {
     let Some(entry) = selected_entry() else {
         return;
     };
+    // 計算結果は Enter と同じく、コピーして閉じる (FR-9.32)
+    if entry.action == Action::CopyResult {
+        queue_selected();
+        return;
+    }
     if entry.path.is_empty() || crate::clipboard::set_text(&entry.path).is_err() {
         return;
     }

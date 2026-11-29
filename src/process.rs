@@ -23,7 +23,8 @@ pub struct ProcessEntry {
 /// 呼び出しのみで数百プロセス規模でも軽量なため、`Index` へのキャッシュは持たず
 /// 都度取得する (kill 直後の一覧を古いままにしないため)。
 /// 自分自身 (`waypoint.exe` / `waypoint-settings.exe`) は自己終了事故を
-/// 防ぐため常に除外する。
+/// 防ぐため常に除外する。終了するとログオン中の操作を続けられなくなる
+/// プロセス (`is_protected`) も除外する。
 pub fn list_processes() -> Vec<ProcessEntry> {
     let own_pid = std::process::id();
     let mut result = Vec::new();
@@ -39,7 +40,10 @@ pub fn list_processes() -> Vec<ProcessEntry> {
             loop {
                 if entry.th32ProcessID != 0 && entry.th32ProcessID != own_pid {
                     let name = wchar_to_string(&entry.szExeFile);
-                    if !name.is_empty() && !is_own_executable(&name) {
+                    if !name.is_empty()
+                        && !is_own_executable(&name)
+                        && !is_protected(entry.th32ProcessID, &name)
+                    {
                         result.push(ProcessEntry {
                             pid: entry.th32ProcessID,
                             name,
@@ -59,6 +63,30 @@ pub fn list_processes() -> Vec<ProcessEntry> {
 /// 自分自身の別プロセス (設定画面 `waypoint-settings.exe` 等) も候補から除く。
 fn is_own_executable(name: &str) -> bool {
     name.eq_ignore_ascii_case("waypoint.exe") || name.eq_ignore_ascii_case("waypoint-settings.exe")
+}
+
+/// Windows の `System` プロセスの PID。
+const SYSTEM_PID: u32 = 4;
+/// 確認なしの終了 (FR-9.15.2) の対象にしないプロセス。
+const PROTECTED_PROCESSES: [&str; 11] = [
+    "explorer.exe",
+    "dwm.exe",
+    "csrss.exe",
+    "winlogon.exe",
+    "wininit.exe",
+    "lsass.exe",
+    "services.exe",
+    "smss.exe",
+    "svchost.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+];
+
+fn is_protected(pid: u32, name: &str) -> bool {
+    pid == SYSTEM_PID
+        || PROTECTED_PROCESSES
+            .iter()
+            .any(|protected| name.eq_ignore_ascii_case(protected))
 }
 
 fn wchar_to_string(buf: &[u16]) -> String {
@@ -151,6 +179,18 @@ mod tests {
         assert!(is_own_executable("WAYPOINT.EXE"));
         assert!(is_own_executable("waypoint-settings.exe"));
         assert!(!is_own_executable("notepad.exe"));
+    }
+
+    #[test]
+    fn protected_processes_are_never_listed() {
+        assert!(is_protected(1234, "EXPLORER.EXE"));
+        assert!(is_protected(SYSTEM_PID, "System"));
+        assert!(!is_protected(1234, "notepad.exe"));
+        assert!(
+            !list_processes()
+                .iter()
+                .any(|process| is_protected(process.pid, &process.name))
+        );
     }
 
     #[test]

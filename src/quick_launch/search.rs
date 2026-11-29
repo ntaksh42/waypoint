@@ -144,6 +144,13 @@ impl Index {
 
     /// プレフィックス入力中は、対応する検索対象だけを検索する。
     pub fn search(&self, query: &str) -> Vec<&Entry> {
+        if query == super::PREFIX_LIST_QUERY {
+            return self.prefix_list.iter().collect();
+        }
+        // `al ` は行を組み立てるので `quick_launch_window` が `alias_rows` を使う
+        if query.starts_with(super::ALIAS_LIST_PREFIX) {
+            return Vec::new();
+        }
         // `cc ` はまずフォルダ候補を `ps `/`ed ` と同じく絞り込み表示する。
         // フォルダ候補の選択 (`Action::ReplaceQuery`) で確定した `<folder> ` が
         // 先頭に来たら、セッション名の入力へ進んだとみなし、確定候補 1 件の

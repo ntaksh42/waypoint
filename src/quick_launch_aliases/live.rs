@@ -63,6 +63,13 @@ impl LiveAliases {
         self.0.is_empty()
     }
 
+    /// 付けた順の (対象, 別名)。
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (LiveKey, &[String])> {
+        self.0
+            .iter()
+            .map(|(target, aliases)| (target.key(), aliases.as_slice()))
+    }
+
     pub(crate) fn begin(&self, entry: &Entry) -> Result<Option<LiveAliasTarget>, String> {
         let target =
             match &entry.action {

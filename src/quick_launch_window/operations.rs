@@ -1,0 +1,103 @@
+//! 候補の種別ごとに使える操作 (FR-9.33)。Win32 に触らない。
+
+use super::badge::action_verb;
+use crate::config::OpenMode;
+use crate::quick_launch::{Action, Entry, Operation};
+
+/// 一覧の 1 行: 操作、表示名、同じ操作を直接呼ぶキー (無ければ空)。
+pub(super) type MenuItem = (Operation, &'static str, &'static str);
+
+const COPY_PATH: MenuItem = (Operation::CopyPath, "Copy path", "Ctrl+C");
+const REVEAL: MenuItem = (Operation::Reveal, "Show in Explorer", "Ctrl+E");
+const FAVORITE: MenuItem = (
+    Operation::AddToFavorites,
+    "Add to favorites",
+    "Ctrl+Shift+Enter",
+);
+
+/// `entry` に使える操作を並べる順に返す。先頭は Enter と同じ操作。
+///
+/// `can_browse` は `Tab` でフォルダの中へ潜れる入力か (プレフィックスや
+/// パス入力の中では `Tab` が別の意味になる)。
+pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
+    let verb = action_verb(&entry.action)
+        .trim_end_matches('\u{21B5}')
+        .trim_end();
+    let mut items = vec![(Operation::Run, verb, "Enter")];
+    let has_path = !entry.path.is_empty();
+    match &entry.action {
+        Action::OpenFolder(_) => {
+            items.extend([
+                (Operation::NewWindow, "Open in new window", "Shift+Enter"),
+                (
+                    Operation::ReuseWindow,
+                    "Open in origin window",
+                    "Ctrl+Enter",
+                ),
+            ]);
+            if can_browse {
+                items.push((Operation::Browse, "Browse into", "Tab"));
+            }
+            items.extend([
+                COPY_PATH,
+                REVEAL,
+                (Operation::OpenInTerminal, "Open in PowerShell", ""),
+                (Operation::OpenInEditor, "Open in editor", ""),
+                FAVORITE,
+            ]);
+        }
+        Action::LaunchApp | Action::OpenWithDefaultHandler => {
+            items.extend([
+                (
+                    Operation::RunElevated,
+                    "Run as administrator",
+                    "Ctrl+Alt+Enter",
+                ),
+                COPY_PATH,
+                REVEAL,
+                FAVORITE,
+            ]);
+        }
+        Action::FocusWindow(_) => {
+            items.push((Operation::CloseWindow, "Close window", "Ctrl+W"));
+        }
+        Action::FocusBrowserTab(_) | Action::OpenUrl(_) => {
+            if has_path {
+                items.push((Operation::CopyPath, "Copy URL", "Ctrl+C"));
+            }
+            if entry.branch.is_some() {
+                items.push((Operation::CopyBranch, "Copy branch", "Ctrl+Shift+C"));
+            }
+        }
+        Action::OpenEditorWorkspace(_, uri, _) if uri.starts_with("vscode-remote://") => {
+            items.push((Operation::CopyPath, "Copy URI", "Ctrl+C"));
+        }
+        Action::OpenInTerminal
+        | Action::OpenInEditor(_)
+        | Action::OpenEditorWorkspace(..)
+        | Action::OpenClaudeCode(_)
+        | Action::OpenCodex
+        | Action::ResumeAgentSession(..)
+        | Action::ReplaceQuery(_)
+            if has_path =>
+        {
+            items.extend([COPY_PATH, REVEAL]);
+        }
+        _ => {}
+    }
+    if crate::quick_launch_aliases::Aliases::supports(entry) {
+        items.push((Operation::SetAlias, "Set alias", "F2"));
+    }
+    items
+}
+
+/// 開き方や起動先を差し替えて実行する操作なら、差し替え後の action を返す。
+pub(super) fn replaced_action(operation: Operation, editor_command: &str) -> Option<Action> {
+    match operation {
+        Operation::NewWindow => Some(Action::OpenFolder(OpenMode::NewWindow)),
+        Operation::ReuseWindow => Some(Action::OpenFolder(OpenMode::Reuse)),
+        Operation::OpenInTerminal => Some(Action::OpenInTerminal),
+        Operation::OpenInEditor => Some(Action::OpenInEditor(editor_command.to_string())),
+        _ => None,
+    }
+}

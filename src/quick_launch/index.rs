@@ -112,6 +112,8 @@ impl Index {
             windows_settings: settings.include_windows_settings,
             ranking: Ranking::load(),
             aliases: crate::quick_launch_aliases::Aliases::load(),
+            prefix_list: super::prefix_list_entries(settings),
+            editor_command: settings.editor_command.clone(),
         }
     }
 
@@ -182,6 +184,8 @@ impl Index {
             .include_web_search
             .then_some(settings.web_search_engine);
         self.windows_settings = settings.include_windows_settings;
+        self.prefix_list = super::prefix_list_entries(settings);
+        self.editor_command = settings.editor_command.clone();
         self.refresh_dynamic(config, dynamic);
     }
 

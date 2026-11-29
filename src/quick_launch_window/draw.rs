@@ -55,7 +55,9 @@ pub(super) fn paint_window(window: HWND) {
                 .collect();
             let rank = selected_row.and_then(|row| item_rows.iter().position(|&i| i == row));
             (
-                if state.alias_edit.is_some() {
+                if state.action_menu.is_some() {
+                    super::draw_footer::action_menu_hints()
+                } else if state.alias_edit.is_some() {
                     super::draw_footer::alias_edit_hints()
                 } else {
                     super::draw_footer::footer_hints(entry.as_ref())

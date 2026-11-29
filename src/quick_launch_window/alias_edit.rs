@@ -113,9 +113,10 @@ pub(super) fn begin() {
     if is_active() {
         return;
     }
-    let Some(target) = super::input::selected_entry() else {
+    let Some(selected) = super::input::selected_entry() else {
         return;
     };
+    let target = alias_list_target(selected);
     if !Aliases::supports(&target) {
         return;
     }
@@ -143,6 +144,23 @@ pub(super) fn begin() {
     // 借用の外で書き換える。EN_CHANGE が同期で届き、`render` が走る
     set_text(edit, &current);
     STATE.with(render);
+}
+
+/// `al ` の行は breadcrumb に別名を足した表示用なので、元の候補へ置き換える。
+fn alias_list_target(selected: Entry) -> Entry {
+    STATE.with(|state| {
+        let state = state.borrow();
+        let query = state.edit.map(super::input::read_text).unwrap_or_default();
+        let Some(filter) = query.strip_prefix(crate::quick_launch::ALIAS_LIST_PREFIX) else {
+            return selected;
+        };
+        state
+            .index
+            .alias_rows(filter)
+            .into_iter()
+            .find(|row| row.display == selected)
+            .map_or(selected, |row| row.target)
+    })
 }
 
 /// `Enter`: 入力を保存して元の検索へ戻る。使えない別名があればモードに留まる。

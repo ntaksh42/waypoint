@@ -75,7 +75,9 @@ pub(super) fn action_tag(action: &Action, badge: Option<&str>, path: &str) -> Ca
         | Action::OpenSettings
         | Action::OpenBookmarkEditor
         | Action::OpenHelp
-        | Action::OpenTabSetupGuide => tag("Command", (rgb(140, 176, 114), DARK_TAG_TEXT)),
+        | Action::OpenTabSetupGuide => tag("Command", COMMAND_TAG_COLORS),
+        Action::CopyResult => tag("Calc", COMMAND_TAG_COLORS),
+        Action::MenuOperation(_) => tag("Action", COMMAND_TAG_COLORS),
         Action::AzureLiveWorkItemSearch { .. }
         | Action::AzureLivePullRequestSearch { .. }
         | Action::AzureLivePipelineSearch { .. } => {
@@ -90,6 +92,7 @@ pub(super) type CandidateTag = (&'static str, TagStyle);
 
 const LIGHT_TAG_TEXT: COLORREF = rgb(255, 255, 255);
 const DARK_TAG_TEXT: COLORREF = rgb(26, 33, 40);
+const COMMAND_TAG_COLORS: (COLORREF, COLORREF) = (rgb(140, 176, 114), DARK_TAG_TEXT);
 
 fn tag(label: &'static str, (fill, text): (COLORREF, COLORREF)) -> CandidateTag {
     (
@@ -111,7 +114,8 @@ pub(super) fn action_verb(action: &Action) -> &'static str {
         | Action::AzureLivePullRequestSearch { .. }
         | Action::AzureLivePipelineSearch { .. }
         | Action::WebSearch => "Search \u{21B5}",
-        Action::AzureOptimize => "Run \u{21B5}",
+        Action::AzureOptimize | Action::MenuOperation(_) => "Run \u{21B5}",
+        Action::CopyResult => "Copy \u{21B5}",
         Action::LaunchApp | Action::OpenClaudeCode(_) | Action::OpenCodex => "Launch \u{21B5}",
         Action::KillProcess(_) => "Kill \u{21B5}",
         Action::ResumeAgentSession(..) => "Resume \u{21B5}",

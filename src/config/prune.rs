@@ -11,6 +11,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Config, Item, expand};
 
+/// 自動削除する前の `config.json` の退避名 (FR-7.8)。1 世代だけ残す。
+const PRUNED_BACKUP_NAME: &str = "config.pruned.bak";
+
+/// `config_path` を同じフォルダの `config.pruned.bak` へ写す。
+pub fn backup_before_prune(config_path: &Path) -> std::io::Result<()> {
+    std::fs::copy(config_path, config_path.with_file_name(PRUNED_BACKUP_NAME)).map(|_| ())
+}
+
+/// 自動削除を知らせる通知の本文。件数と先頭の項目名を出す。
+pub fn pruned_message(removed: &[(String, String)]) -> Option<String> {
+    let (first, _) = removed.first()?;
+    // 通知の本文は 255 文字で切れるので、長い名前は詰める
+    let first: String = first.chars().take(80).collect();
+    Some(match removed.len() {
+        1 => format!("Removed \"{first}\" because its target no longer exists."),
+        count => {
+            format!("Removed {count} items whose targets no longer exist, including \"{first}\".")
+        }
+    })
+}
+
 impl Config {
     /// 存在確認の対象になる展開済みパス (メニュー階層全体)。
     /// 変数を解決できない項目は判定しようがないので含めない。

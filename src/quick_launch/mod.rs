@@ -4,9 +4,13 @@
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 
-use crate::config::{Item, OpenMode};
+use crate::config::Item;
+#[cfg(test)]
+use crate::config::OpenMode;
 use crate::quick_launch_history::Ranking;
 
+mod action;
+mod alias_list;
 mod aliases;
 mod azure;
 mod azure_attributes;
@@ -17,10 +21,12 @@ mod azure_scope;
 mod azure_search;
 mod azure_work_item_filter;
 mod builtin;
+mod calc;
 mod index;
 mod index_azure;
 mod index_history;
 mod path_entry;
+mod prefix_list;
 mod rank;
 mod scoring;
 mod search;
@@ -29,6 +35,7 @@ mod snapshot;
 mod tests;
 mod windows_settings;
 
+pub use action::{Action, Operation};
 pub use azure::{
     AzureCommand, AzureLiveRequest, PipelineFilter, PullRequestFilter, WorkItemFilter,
     WorkItemState, azure_command, azure_live_request,
@@ -40,11 +47,14 @@ pub(crate) use azure_scope::{
     repository_matches_project, repository_matches_url, split_repository_query,
 };
 pub(crate) use builtin::builtin_command_entries;
+pub use calc::calc_entry;
 pub(crate) use index_azure::{AzureBuilt, build_azure};
 pub use path_entry::{
     common_prefix, dir_entry, dirs_matching, normalize_path_input, parent_path, path_entry,
     same_dir, split_dir_prefix,
 };
+pub use prefix_list::PREFIX_LIST_QUERY;
+pub(crate) use prefix_list::prefix_list_entries;
 pub(crate) use rank::{SearchOrder, search_entries};
 pub(crate) use scoring::highlight_ranges;
 pub(crate) use snapshot::Snapshot;
@@ -91,6 +101,8 @@ pub const CODEX_PREFIX: &str = "cx ";
 pub const AGENT_SESSIONS_PREFIX: &str = "cs ";
 /// プロセス Kill 検索モードに入るプレフィックス (末尾の半角スペース込み、FR-9.15.2)。
 pub const KILL_PROCESS_PREFIX: &str = "k ";
+/// 付けた別名の一覧を出すプレフィックス (末尾の半角スペース込み、FR-9.30.1)。
+pub const ALIAS_LIST_PREFIX: &str = "al ";
 /// Web 検索モードに入るプレフィックス (FR-9.21)。
 ///
 /// 他と違って末尾に半角スペースを含めない。`?? rust` と `??rust` の
@@ -133,6 +145,10 @@ pub fn prefix_badge(query: &str) -> Option<&'static str> {
         Some("WEB")
     } else if query.starts_with(WINDOWS_SETTINGS_PREFIX) {
         Some("SETTINGS")
+    } else if query.starts_with(ALIAS_LIST_PREFIX) {
+        Some("ALIASES")
+    } else if query == PREFIX_LIST_QUERY {
+        Some("PREFIXES")
     } else {
         None
     }
@@ -157,6 +173,7 @@ pub fn effective_search_term(query: &str) -> &str {
         AGENT_SESSIONS_PREFIX,
         KILL_PROCESS_PREFIX,
         WINDOWS_SETTINGS_PREFIX,
+        ALIAS_LIST_PREFIX,
     ] {
         if let Some(rest) = query.strip_prefix(prefix) {
             return rest;
@@ -208,81 +225,6 @@ pub(crate) fn claude_code_entry(query: &str) -> Option<Entry> {
         action: Action::OpenClaudeCode(session_name),
         branch: None,
     })
-}
-
-/// 検索結果を選んだときに行うアクション。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
-    /// フォルダを開く (新規ウィンドウ / 既存ウィンドウの再利用)。
-    OpenFolder(OpenMode),
-    /// 既に開いているウィンドウにフォーカスを移す。
-    FocusWindow(isize),
-    /// Chrome / Edge の拡張へ、現在開いているタブの前面化を依頼する。
-    FocusBrowserTab(crate::browser_tabs::TabTarget),
-    /// 既定のブラウザで URL を開く。
-    OpenUrl(String),
-    /// Windows の既定ハンドラーでファイル / フォルダを開く (Everything 結果用)。
-    /// `OpenFolder` と違い newWindow / reuse の区別を持たない。
-    OpenWithDefaultHandler,
-    /// スタートメニューのショートカットを起動する。
-    LaunchApp,
-    /// フォルダを Windows Terminal (PowerShell 7) でカレントディレクトリとして開く
-    /// (`ps ` プレフィックス、FR-9.15.1)。newWindow / reuse の区別は持たない。
-    OpenInTerminal,
-    /// フォルダを設定済みエディターで開く (`ed ` プレフィックス)。
-    OpenInEditor(String),
-    /// 元のエディターにワークスペース URI を渡す。bool はファイルか。
-    OpenEditorWorkspace(crate::editor_workspaces::Editor, String, bool),
-    /// Claude Code を指定フォルダと表示名で起動する (`cc ` コマンド)。
-    OpenClaudeCode(Option<String>),
-    /// Codex CLI を指定フォルダで起動する (`cx ` プレフィックス、FR-9.15.5)。
-    OpenCodex,
-    /// Claude Code / Codex の過去セッションを作業フォルダ (`path`) で再開する
-    /// (`cs ` プレフィックス、FR-9.15.6)。`String` はセッション id。
-    ResumeAgentSession(crate::agent_sessions::Agent, String),
-    /// 検索欄へコマンドを補完する。候補の選択時に外部操作は行わない。
-    ReplaceQuery(String),
-    /// `az wit` のローカルキャッシュ検索で見つからなかったとき、明示的な
-    /// 選択をトリガーに Azure DevOps へライブ全文検索を投げる。
-    /// 属性 (`mine` / `bug` 等) は `filter` に持ち、取得した結果を絞る。
-    AzureLiveWorkItemSearch {
-        filter: WorkItemFilter,
-        query: String,
-    },
-    /// `az pr` 等のローカルキャッシュ検索で見つからなかったとき、明示的な
-    /// 選択をトリガーに、打ち切り期間を広げて PR を再取得する
-    /// (Azure DevOps の PR API に全文検索は無いため、広く取ってから
-    /// ローカルでキーワードフィルタする)。
-    AzureLivePullRequestSearch {
-        filter: PullRequestFilter,
-        query: String,
-    },
-    /// Pipeline は永続キャッシュを持たないので、`az pipeline ` に入るたびに
-    /// 明示的な選択をトリガーに Live 検索を投げる
-    /// (`AzureLiveWorkItemSearch` / `AzureLivePullRequestSearch` と同じ形)。
-    AzureLivePipelineSearch {
-        filter: PipelineFilter,
-        query: String,
-    },
-    /// `az optimize`（`suggest` / `rank` でも入れる）— 直近アクティビティから
-    /// 優先 Project / Iteration を自動更新する。
-    AzureOptimize,
-    /// waypoint 自身の設定画面 (`waypoint-settings.exe`) を開く (FR-9.20)。
-    OpenSettings,
-    /// Edge のお気に入り編集画面 (`waypoint-settings.exe --bookmarks`) を開く (FR-9.28)。
-    OpenBookmarkEditor,
-    /// waypoint の機能一覧ページ (`help\index.html`) を開く (FR-9.22)。
-    OpenHelp,
-    /// タブ拡張の導入案内 (`browser-tabs\setup.html`) を開く (FR-9.17.1)。
-    OpenTabSetupGuide,
-    /// 設定した検索エンジンの検索 URL を既定ブラウザで開く
-    /// (`??` プレフィックス、FR-9.21)。URL は `path` に組み立て済み。
-    WebSearch,
-    /// Windows の設定ページ・旧コントロールパネルを開く (`ws `、FR-9.29)。
-    /// 開く対象は `path` (`ms-settings:` URI か `<実行ファイル> <引数>`)。
-    OpenWindowsSetting,
-    /// 選択したプロセスを確認なしで即時終了する (`k ` プレフィックス、FR-9.15.2)。
-    KillProcess(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,6 +290,8 @@ impl Entry {
             | Action::OpenWindowsSetting
             // 検索語は毎回異なりうるので永続化しない (FR-9.21)
             | Action::WebSearch
+            | Action::CopyResult
+            | Action::MenuOperation(_)
             // プロセスは永続化する対象ではない (PID は再起動のたびに変わる)
             | Action::KillProcess(_) => None,
         }
@@ -405,6 +349,10 @@ pub struct Index {
     pub(crate) ranking: Ranking,
     /// 候補の別名 (FR-9.30)。`ranking` と同じく構築時に読む。
     pub(crate) aliases: crate::quick_launch_aliases::Aliases,
+    /// `?` で出す有効なプレフィックスの一覧 (FR-9.31)。
+    pub(crate) prefix_list: Vec<Entry>,
+    /// `Ctrl+K` の「エディターで開く」(FR-9.33) に使うコマンド。
+    pub(crate) editor_command: String,
 }
 
 /// 実行中プロセスのスナップショットから `k ` の検索候補を作る (FR-9.15.2)。
