@@ -217,6 +217,7 @@ pub(super) fn apply_live_results(
         state.results = candidates;
         state.empty_message = message;
     }
+    state.azure_live_shown = true;
     let (labels, rows) = build_rows(&state.results, &[]);
     let (labels, rows) = super::list::with_message(labels, rows, state.empty_message.as_deref());
     state.rows = rows.clone();
@@ -324,6 +325,7 @@ pub(super) fn start_azure_combined_live_search(state: &RefCell<State>, query: &s
 /// 他種別の結果を温存する作りのため)。`az <query>` 自身はこの直後に
 /// 新しい集約を置き直すので影響しない。
 pub(super) fn invalidate_azure_live_searches(state: &mut State) {
+    state.azure_live_shown = false;
     state.azure_work_items_active = false;
     state.azure_pull_requests_live_active = false;
     state.azure_pipelines_live_active = false;

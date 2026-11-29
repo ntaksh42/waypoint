@@ -23,6 +23,7 @@ mod convert;
 mod convert_test;
 mod credential;
 mod optimize;
+mod periodic;
 mod shared_cache;
 mod sync;
 mod title_search;
@@ -66,7 +67,9 @@ pub use sync::{
     suggest_priorities_async, take_pipeline_results, take_pull_request_results,
     take_work_item_results,
 };
-pub(crate) use sync::{forced_refresh_pending, request_forced_refresh, take_refresh_reply};
+pub(crate) use sync::{
+    forced_refresh_pending, refresh_due_on_open, request_forced_refresh, take_refresh_reply,
+};
 pub(crate) use work_item_types::names_for as work_item_type_names;
 pub use work_item_types::{WorkItemTypeStyle, style_for as work_item_type_style};
 
@@ -344,6 +347,12 @@ pub fn prune_cache(settings: &AzureDevOpsSettings) -> Result<(), String> {
             connection
                 .execute(
                     "DELETE FROM project_state WHERE organization = ?1 AND project = ?2",
+                    params![organization, project],
+                )
+                .map_err(|error| error.to_string())?;
+            connection
+                .execute(
+                    "DELETE FROM periodic_sync WHERE organization = ?1 AND project = ?2",
                     params![organization, project],
                 )
                 .map_err(|error| error.to_string())?;

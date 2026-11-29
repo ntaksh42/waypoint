@@ -26,7 +26,7 @@ static TAB_SETUP_GUIDE: std::sync::LazyLock<Entry> = std::sync::LazyLock::new(||
 /// 全候補分の `to_lowercase` を再アロケーションしていたのが検索の主要な
 /// コストだったため (候補数千件規模で無視できない遅延になる)、`entries` /
 /// `bookmarks` / `history` など件数が伸びやすい候補群にはこれを使う。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct LowerKeys {
     name: String,
     breadcrumb: String,

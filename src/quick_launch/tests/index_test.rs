@@ -171,7 +171,12 @@ fn refresh_azure_keeps_apps_bookmarks_history_and_folders() {
             "42: Remove UI I/O",
         )],
     };
-    index.refresh_azure_candidates(&config.settings.quick_launch, groups);
+    index.refresh_azure_candidates(&config.settings.quick_launch, groups.clone());
+
+    // 同じ候補の差し替えは「変化なし」になり、一覧を描き直さない
+    let settings = &config.settings.quick_launch;
+    let same = crate::quick_launch::build_azure(&settings.azure_devops, groups);
+    assert!(!index.install_azure(settings, same));
 
     assert_eq!(index.apps.len(), 1, "apps が再スキャンされて消えている");
     assert_eq!(index.apps[0].name, "Visual Studio Code");
@@ -196,6 +201,9 @@ fn refresh_azure_keeps_apps_bookmarks_history_and_folders() {
             .len(),
         1
     );
+
+    let empty = crate::quick_launch::build_azure(&settings.azure_devops, Default::default());
+    assert!(index.install_azure(settings, empty));
 }
 
 /// `Index::refresh_config_items` は config 由来の候補を組み直しつつ、

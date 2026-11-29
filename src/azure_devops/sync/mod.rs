@@ -10,7 +10,8 @@ mod work_items;
 
 pub use common::refresh_async;
 pub(crate) use common::{
-    REFRESHING, RunningFlag, forced_refresh_pending, request_forced_refresh, take_refresh_reply,
+    REFRESHING, RunningFlag, forced_refresh_pending, refresh_due_on_open, request_forced_refresh,
+    take_refresh_reply,
 };
 
 pub use activity::{ProjectActivity, apply_optimization, suggest_priorities_async};
