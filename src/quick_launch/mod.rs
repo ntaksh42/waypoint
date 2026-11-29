@@ -45,7 +45,7 @@ pub use path_entry::{
     common_prefix, dir_entry, dirs_matching, normalize_path_input, parent_path, path_entry,
     same_dir, split_dir_prefix,
 };
-pub(crate) use rank::search_entries;
+pub(crate) use rank::{SearchOrder, search_entries};
 pub(crate) use scoring::highlight_ranges;
 pub(crate) use snapshot::Snapshot;
 pub use windows_settings::WINDOWS_SETTINGS_PREFIX;
@@ -365,6 +365,7 @@ pub struct Index {
     pub(crate) bookmarks_lower: Vec<search::LowerKeys>,
     pub(crate) history: Vec<Entry>,
     pub(crate) history_lower: Vec<search::LowerKeys>,
+    pub(crate) azure_enabled: bool,
     pub(crate) azure: Vec<AzureIndexed>,
     pub(crate) azure_shortcuts: Vec<Entry>,
     pub(crate) azure_new: azure_new::CreationMenu,
@@ -392,6 +393,7 @@ pub struct Index {
     pub(crate) codex_folders: Vec<Entry>,
     pub(crate) codex_folders_lower: Vec<search::LowerKeys>,
     pub(crate) search_paths: bool,
+    pub(crate) search_order: SearchOrder,
     /// `az ` 直後に Recent 区分を出すか (FR-9.18.7)。
     pub(crate) azure_recent: bool,
     /// Web 検索 (`??`、FR-9.21) で使うエンジン。無効化時は `None`。

@@ -13,7 +13,7 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 
 use super::azure_detail::{DOT, azure_detail};
 use super::azure_tile::draw_azure_tile;
-use super::badge::{action_tag, action_tag_color, action_verb, azure_tile};
+use super::badge::{action_tag_color, action_verb, azure_tile, entry_tag};
 use super::draw::{draw_text, draw_text_path, measured_width};
 use super::draw_icons::{
     FaviconFallback, draw_command_icon, draw_favicon_icon, draw_path_icon, draw_window_icon,
@@ -362,7 +362,7 @@ unsafe fn draw_trailing_tags(
             )
         } else {
             (
-                action_tag(&entry.action, badge, &entry.path),
+                entry_tag(entry, badge),
                 TagStyle {
                     fill: TAG_BG,
                     border: TAG_BG,

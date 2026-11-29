@@ -6,6 +6,7 @@ use super::super::search::LowerKeys;
 use super::super::*;
 use super::fixture::index;
 use crate::azure_devops::Kind;
+use crate::config::QuickLaunchSettings;
 
 struct Pr {
     id: u32,
@@ -77,6 +78,83 @@ fn index_with(prs: &[Pr]) -> Index {
 
 fn names(found: Vec<&Entry>) -> Vec<String> {
     found.into_iter().map(|entry| entry.name.clone()).collect()
+}
+
+fn normal_search_index() -> Index {
+    let mut index = index_with(&[pr(1, "Capture PR")]);
+    index.azure_enabled = true;
+    let template = index.azure[0].clone();
+    for (kind, name) in [
+        (Kind::Project, "Capture Project"),
+        (Kind::Pipeline, "Capture Pipeline"),
+        (Kind::WorkItem, "Capture Work Item"),
+    ] {
+        let mut candidate = template.clone();
+        candidate.kind = kind;
+        candidate.entry.azure.as_mut().unwrap().kind = kind;
+        candidate.entry.name = name.into();
+        candidate.lower = LowerKeys::new(&candidate.entry);
+        if kind == Kind::WorkItem {
+            index.azure_work_items.push(candidate.entry);
+            index.azure_work_items_lower.push(candidate.lower);
+        } else {
+            index.azure.push(candidate);
+        }
+    }
+    index.bookmarks[0].name = "Capture".into();
+    index.bookmarks[1].name = "Capture Bookmark".into();
+    index.bookmarks_lower = LowerKeys::build_for(&index.bookmarks);
+    index.windows[0].name = "Capture Window".into();
+    index.windows_lower = LowerKeys::build_for(&index.windows);
+    index
+}
+
+#[test]
+fn normal_search_custom_order_places_azure_title_matches_together() {
+    let mut index = normal_search_index();
+    let settings: QuickLaunchSettings = serde_json::from_str(
+        r#"{"searchRanking":"custom","searchSourceOrder":["azureDevOps","bookmarks","windows"]}"#,
+    )
+    .unwrap();
+    index.search_order = SearchOrder::from(&settings);
+
+    assert_eq!(
+        names(index.search("capture")),
+        [
+            "Capture",
+            "Capture Project",
+            "Capture Work Item",
+            "PR 1: Capture PR",
+            "Capture Bookmark",
+            "Capture Window",
+        ]
+    );
+    assert!(index.search(" ").iter().all(|entry| entry.azure.is_none()));
+    assert_eq!(names(index.search("az pr capture")), ["PR 1: Capture PR"]);
+}
+
+#[test]
+fn normal_search_appends_azure_to_older_custom_order() {
+    let mut index = normal_search_index();
+    let settings: QuickLaunchSettings = serde_json::from_str(
+        r#"{"searchRanking":"custom","searchSourceOrder":["bookmarks","windows"]}"#,
+    )
+    .unwrap();
+    index.search_order = SearchOrder::from(&settings);
+
+    let local = ["Capture", "Capture Bookmark", "Capture Window"];
+    let found = names(index.search("capture"));
+    assert_eq!(&found[..local.len()], local);
+    assert_eq!(found.len(), local.len() + 3);
+
+    index.azure_enabled = false;
+    assert_eq!(names(index.search("capture")), local);
+
+    index.azure_enabled = true;
+    index.azure.clear();
+    index.azure_work_items.clear();
+    index.azure_work_items_lower.clear();
+    assert_eq!(names(index.search("capture")), local);
 }
 
 /// breadcrumb / URL に語の文字が順に散らばって含まれるだけの候補は拾わない。

@@ -6,6 +6,7 @@
 mod expand;
 mod item;
 mod prune;
+mod search_ranking;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 pub use expand::expand;
 pub use item::{Item, OpenMode};
 pub use prune::find_missing;
+pub use search_ranking::{SearchRanking, SearchSource};
 
 /// 検索画面を出すモニター (FR-9.12.1)。モニター内の位置は常に中央で、
 /// 絶対座標は持たない (解像度・モニター構成の変更で画面外へ出るため)。
@@ -58,6 +60,10 @@ pub struct QuickLaunchSettings {
     pub include_everything: bool,
     #[serde(default)]
     pub search_paths: bool,
+    #[serde(default)]
+    pub search_ranking: SearchRanking,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_source_order: Vec<SearchSource>,
     /// Web 検索 (`??` プレフィックス、FR-9.21)。サジェストを取得せず
     /// ネットワークにも触れないため、既定はオン
     #[serde(default = "default_true")]
@@ -92,6 +98,8 @@ impl Default for QuickLaunchSettings {
             include_azure_recent: true,
             include_everything: true,
             search_paths: false,
+            search_ranking: SearchRanking::default(),
+            search_source_order: Vec::new(),
             include_web_search: true,
             include_windows_settings: true,
             web_search_engine: crate::web_search::Engine::default(),

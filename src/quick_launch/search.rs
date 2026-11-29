@@ -1,5 +1,7 @@
 //! 検索・スコアリング。
 
+use crate::azure_devops::Kind;
+
 use super::azure::{AzureCommand, azure_command};
 use super::azure_entries::azure_command_entries;
 use super::rank::{search_entries_cached, search_entries_cached_multi};
@@ -336,6 +338,32 @@ impl Index {
         } else {
             (&[][..], &[][..], &[][..])
         };
+        let (azure, work_items, work_items_lower) =
+            if !self.azure_enabled || query.trim().is_empty() {
+                (&[][..], &[][..], &[][..])
+            } else {
+                (
+                    self.azure.as_slice(),
+                    self.azure_work_items.as_slice(),
+                    self.azure_work_items_lower.as_slice(),
+                )
+            };
+        let azure = azure.iter().filter_map(|item| {
+            matches!(
+                item.entry.azure.as_ref().map(|meta| meta.kind),
+                Some(Kind::PullRequest | Kind::Project)
+            )
+            .then_some((&item.entry, &item.lower))
+        });
+        let work_items = work_items
+            .iter()
+            .zip(work_items_lower)
+            .filter(|(entry, _)| {
+                entry
+                    .azure
+                    .as_ref()
+                    .is_some_and(|meta| meta.kind == Kind::WorkItem)
+            });
         search_entries_cached_multi(
             &[
                 (&self.entries, &self.entries_lower),
@@ -346,10 +374,11 @@ impl Index {
                 (builtins, builtins_lower),
                 (settings, settings_names),
             ],
+            azure.chain(work_items),
             query,
             self.search_paths,
             &self.ranking,
-            true,
+            self.search_order,
         )
     }
 

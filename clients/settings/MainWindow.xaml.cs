@@ -74,6 +74,7 @@ public partial class MainWindow : Window
         EditorCommand.Text = Text(quick, "editorCommand", "code");
         VisibleResults.Text = (quick["visibleResults"]?.GetValue<int?>() ?? 12).ToString();
         SelectByTag(MonitorChoice, Text(quick, "monitor", "primary"));
+        LoadSearchRanking(quick);
         AzureEnabled.IsChecked = Bool(AzureSettings(), "enabled", true);
         LoadAzureProjects();
         _variables.Clear();
@@ -87,6 +88,12 @@ public partial class MainWindow : Window
             box.TextChanged += (_, _) => Changed();
         WebSearchEngine.SelectionChanged += (_, _) => Changed();
         MonitorChoice.SelectionChanged += (_, _) => Changed();
+        SearchRankingChoice.SelectionChanged += (_, _) =>
+        {
+            UpdateSearchRankingControls();
+            Changed();
+        };
+        SearchSourceOrder.SelectionChanged += (_, _) => UpdateSearchRankingControls();
         foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
         {
             box.Checked += (_, _) => Changed();
@@ -347,6 +354,7 @@ public partial class MainWindow : Window
         quick["editorCommand"] = EditorCommand.Text.Trim();
         quick["visibleResults"] = visible;
         quick["monitor"] = TagOf(MonitorChoice, "primary");
+        SaveSearchRanking(quick);
         AzureSettings()["enabled"] = AzureEnabled.IsChecked == true;
         var variables = _store.Variables;
         variables.Clear();

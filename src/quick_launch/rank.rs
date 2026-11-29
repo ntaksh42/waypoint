@@ -6,9 +6,10 @@
 
 use std::cmp::Reverse;
 
-use super::Entry;
 use super::scoring::{match_score, match_score_cheap};
 use super::search::{Fields, LowerKeys};
+use super::{Action, Entry};
+use crate::config::{QuickLaunchSettings, SearchRanking, SearchSource};
 use crate::quick_launch_history::Ranking;
 
 /// スコアリングで fuzzy (tier6〜8) を評価するかどうか。
@@ -41,15 +42,90 @@ pub(super) type Score = (u8, i64, (u64, u64));
 /// スコア付きの一致。`rank_matches` へ渡す前の中間表現。
 type ScoredMatch<'a> = (Score, usize, &'a Entry);
 
-/// 検索一致の質、Fuzzy スコア、使用履歴、元の順序と候補本体。
-type SearchMatch<'a> = (u8, i64, (u64, u64), usize, &'a Entry);
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum SearchOrder {
+    #[default]
+    OpenTargetsFirst,
+    BestMatchFirst,
+    Custom([u8; SearchSource::DEFAULT_ORDER.len()]),
+}
+
+impl From<&QuickLaunchSettings> for SearchOrder {
+    fn from(settings: &QuickLaunchSettings) -> Self {
+        match settings.search_ranking {
+            SearchRanking::OpenTargetsFirst => Self::OpenTargetsFirst,
+            SearchRanking::BestMatchFirst => Self::BestMatchFirst,
+            SearchRanking::Custom => {
+                let mut priorities = [u8::MAX; SearchSource::DEFAULT_ORDER.len()];
+                let mut next = 0;
+                for source in settings
+                    .search_source_order
+                    .iter()
+                    .copied()
+                    .chain(SearchSource::DEFAULT_ORDER)
+                {
+                    if let Some(priority) = priorities.get_mut(source as usize)
+                        && *priority == u8::MAX
+                    {
+                        *priority = next;
+                        next += 1;
+                    }
+                }
+                Self::Custom(priorities)
+            }
+        }
+    }
+}
+
+impl SearchOrder {
+    fn priority(self, tier: u8, entry: &Entry) -> (u8, u8) {
+        match self {
+            Self::OpenTargetsFirst => (
+                match (tier, &entry.action) {
+                    (0..=3, Action::FocusWindow(_)) => 0,
+                    (0..=3, Action::FocusBrowserTab(_)) => 1,
+                    _ => 2,
+                },
+                0,
+            ),
+            Self::BestMatchFirst => (0, 0),
+            Self::Custom(priorities) => match tier {
+                0 => (0, 0),
+                1..=3 => {
+                    let source = if entry.azure.is_some() {
+                        SearchSource::AzureDevOps
+                    } else {
+                        match &entry.action {
+                            Action::FocusWindow(_) => SearchSource::Windows,
+                            Action::FocusBrowserTab(_) => SearchSource::Tabs,
+                            Action::OpenFolder(_) => SearchSource::Folders,
+                            Action::OpenWithDefaultHandler => SearchSource::Files,
+                            Action::OpenUrl(_) => SearchSource::Bookmarks,
+                            Action::LaunchApp => SearchSource::Apps,
+                            Action::OpenSettings
+                            | Action::OpenHelp
+                            | Action::OpenBookmarkEditor => SearchSource::Commands,
+                            Action::OpenWindowsSetting => SearchSource::WindowsSettings,
+                            _ => SearchSource::Unknown,
+                        }
+                    };
+                    (
+                        1,
+                        priorities.get(source as usize).copied().unwrap_or(u8::MAX),
+                    )
+                }
+                _ => (2, 0),
+            },
+        }
+    }
+}
 
 pub(crate) fn search_entries<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
     query: &str,
     search_paths: bool,
     ranking: &Ranking,
-    prioritize_open_targets: bool,
+    search_order: SearchOrder,
 ) -> Vec<&'a Entry> {
     let terms = lower_terms(query);
     rank_matches(
@@ -71,7 +147,11 @@ pub(crate) fn search_entries<'a>(
                 )
                 .map(|score| (score, order, entry))
             }),
-        prioritize_open_targets && !terms.is_empty(),
+        if terms.is_empty() {
+            SearchOrder::BestMatchFirst
+        } else {
+            search_order
+        },
     )
 }
 
@@ -88,10 +168,11 @@ pub(crate) fn search_entries_cached<'a>(
 ) -> Vec<&'a Entry> {
     search_entries_cached_multi(
         &[(entries, lower_keys)],
+        std::iter::empty(),
         query,
         search_paths,
         ranking,
-        false,
+        SearchOrder::BestMatchFirst,
     )
 }
 
@@ -99,14 +180,16 @@ pub(crate) fn search_entries_cached<'a>(
 /// 無接頭辞の通常検索が Folders / Open Windows / Bookmarks / Apps を
 /// 一括で検索する経路向け。組ごとに `entries.len() != lower_keys.len()`
 /// なら都度計算にフォールバックする (`search_entries_cached` と同じ規約)。
+/// `paired_entries` は候補とキーを一緒に保持する索引から借用する。
 /// `order` はソースをまたいで通し番号にし、ソース内の元の並びと
 /// ソースの列挙順を同点時の並び順として保つ。
 pub(crate) fn search_entries_cached_multi<'a>(
     sources: &[(&'a [Entry], &[LowerKeys])],
+    paired_entries: impl Iterator<Item = (&'a Entry, &'a LowerKeys)> + Clone,
     query: &str,
     search_paths: bool,
     ranking: &Ranking,
-    prioritize_open_targets: bool,
+    search_order: SearchOrder,
 ) -> Vec<&'a Entry> {
     let terms = lower_terms(query);
     // fuzzy (tier6〜8) は Skim の DP で、候補文字列ぶんの `Vec<char>` 確保を
@@ -122,14 +205,30 @@ pub(crate) fn search_entries_cached_multi<'a>(
     // 控えて 2 巡目へ回す形も試したが、控えるための `Vec` のコストが
     // 再判定の節約を上回り速くならなかった (実測: `zzqqxx` でどちらも
     // 約 1.18ms)。単純な方を採る。
-    let mut scored = scan_sources(sources, &terms, search_paths, ranking, Fuzzy::Skip);
+    let mut scored = scan_sources(
+        sources,
+        paired_entries.clone(),
+        &terms,
+        search_paths,
+        ranking,
+        Fuzzy::Skip,
+    );
     if scored.len() < FUZZY_SKIP_THRESHOLD {
-        scored = scan_sources(sources, &terms, search_paths, ranking, Fuzzy::Include);
+        scored = scan_sources(
+            sources,
+            paired_entries,
+            &terms,
+            search_paths,
+            ranking,
+            Fuzzy::Include,
+        );
     }
-    rank_matches(
-        scored.into_iter(),
-        prioritize_open_targets && !terms.is_empty(),
-    )
+    let search_order = if terms.is_empty() {
+        SearchOrder::BestMatchFirst
+    } else {
+        search_order
+    };
+    rank_matches(scored.into_iter(), search_order)
 }
 
 /// `sources` を順に走査してスコア付きの一致を集める。`order` はソースを
@@ -137,6 +236,7 @@ pub(crate) fn search_entries_cached_multi<'a>(
 /// 並び順として保つ。
 fn scan_sources<'a>(
     sources: &[(&'a [Entry], &[LowerKeys])],
+    paired_entries: impl Iterator<Item = (&'a Entry, &'a LowerKeys)>,
     terms: &[String],
     search_paths: bool,
     ranking: &Ranking,
@@ -144,6 +244,18 @@ fn scan_sources<'a>(
 ) -> Vec<ScoredMatch<'a>> {
     let mut scored = Vec::new();
     let mut order = 0usize;
+    let mut score = |entry: &'a Entry, keys: &LowerKeys| {
+        if let Some(score) = score_entry(
+            entry,
+            Fields::from_keys(keys, search_paths),
+            terms,
+            ranking,
+            fuzzy,
+        ) {
+            scored.push((score, order, entry));
+        }
+        order += 1;
+    };
     for &(entries, lower_keys) in sources {
         // `entries.len() != lower_keys.len()` のときは都度計算にフォールバック
         // する (`search_entries_cached` と同じ規約)。
@@ -156,17 +268,11 @@ fn scan_sources<'a>(
                 owned = LowerKeys::new(entry);
                 &owned
             };
-            if let Some(score) = score_entry(
-                entry,
-                Fields::from_keys(keys, search_paths),
-                terms,
-                ranking,
-                fuzzy,
-            ) {
-                scored.push((score, order, entry));
-            }
-            order += 1;
+            score(entry, keys);
         }
+    }
+    for (entry, keys) in paired_entries {
+        score(entry, keys);
     }
     scored
 }
@@ -219,25 +325,17 @@ pub(super) fn score_entry(
 
 /// 文字列一致の質を最優先し、同点内では使用頻度・最近使った順で並べる。
 fn rank_matches<'a>(
-    scored: impl Iterator<Item = ((u8, i64, (u64, u64)), usize, &'a Entry)>,
-    prioritize_open_targets: bool,
+    scored: impl Iterator<Item = ScoredMatch<'a>>,
+    search_order: SearchOrder,
 ) -> Vec<&'a Entry> {
-    let mut matches: Vec<SearchMatch<'a>> = scored
-        .map(|((tier, fuzzy_score, usage), order, entry)| (tier, fuzzy_score, usage, order, entry))
+    let mut matches: Vec<_> = scored
+        .map(|((tier, fuzzy_score, usage), order, entry)| {
+            let priority = search_order.priority(tier, entry);
+            ((priority, tier, Reverse(fuzzy_score), usage, order), entry)
+        })
         .collect();
-    matches.sort_by_key(|(tier, fuzzy_score, usage, order, entry)| {
-        // ティア 0〜3 はすべての検索語が名前に連続して一致した場合。
-        let priority = match (&entry.action, prioritize_open_targets && *tier <= 3) {
-            (super::Action::FocusWindow(_), true) => 0,
-            (super::Action::FocusBrowserTab(_), true) => 1,
-            _ => 2,
-        };
-        (priority, *tier, Reverse(*fuzzy_score), *usage, *order)
-    });
-    matches
-        .into_iter()
-        .map(|(_, _, _, _, entry)| entry)
-        .collect()
+    matches.sort_by_key(|(key, _)| *key);
+    matches.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// 同じパスを指す項目 (config の Folder / Recent Folders / Frequent
@@ -281,7 +379,14 @@ pub(crate) fn bench_cached_multi<'a>(
     search_paths: bool,
     ranking: &Ranking,
 ) -> Vec<&'a Entry> {
-    search_entries_cached_multi(sources, query, search_paths, ranking, false)
+    search_entries_cached_multi(
+        sources,
+        std::iter::empty(),
+        query,
+        search_paths,
+        ranking,
+        SearchOrder::BestMatchFirst,
+    )
 }
 
 #[cfg(test)]

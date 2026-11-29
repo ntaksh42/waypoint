@@ -31,15 +31,17 @@ pub(super) fn shows_live_search_hint(badge: Option<&str>) -> bool {
 
 /// 候補行の右端に出す種別タグ。アイコンだけでは見分けにくい
 /// (フォルダ・ファイル・URL がどれも似た見た目になる) ため、文字で補う。
-/// `az ` モードの Azure DevOps 候補は URL から PR / Work Item 等を判定する。
+/// Azure DevOps 候補はメタデータを使い、`az ` の作成候補は URL から判定する。
+pub(super) fn entry_tag(entry: &Entry, badge: Option<&str>) -> &'static str {
+    if let Some(meta) = &entry.azure {
+        return azure_kind_tag(meta.kind);
+    }
+    action_tag(&entry.action, badge, &entry.path)
+}
+
 pub(super) fn action_tag(action: &Action, badge: Option<&str>, path: &str) -> &'static str {
     if let Some(kind) = azure_icon_kind(badge, path) {
-        return match kind {
-            AzureIconKind::PullRequest => "PR",
-            AzureIconKind::WorkItem => "Work Item",
-            AzureIconKind::Pipeline => "Pipeline",
-            AzureIconKind::Project => "Project",
-        };
+        return azure_kind_tag(kind);
     }
     match action {
         Action::OpenFolder(_) => "Folder",
@@ -108,15 +110,16 @@ pub(super) fn action_verb(action: &Action) -> &'static str {
     }
 }
 
-/// Azure DevOps 検索で URL から判定できる候補種別。通常の URL 検索では
-/// favicon を優先するため、`az ` モード中だけこのアイコンを使う。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AzureIconKind {
-    PullRequest,
-    WorkItem,
-    Pipeline,
-    Project,
+fn azure_kind_tag(kind: Kind) -> &'static str {
+    match kind {
+        Kind::PullRequest => "PR",
+        Kind::WorkItem => "Work Item",
+        Kind::Pipeline => "Pipeline",
+        Kind::Project => "Project",
+    }
 }
+
+pub(super) use crate::azure_devops::Kind as AzureIconKind;
 
 pub(super) fn azure_icon_kind(badge: Option<&str>, path: &str) -> Option<AzureIconKind> {
     if badge != Some("AZURE DEVOPS") || !path.starts_with("https://dev.azure.com/") {
@@ -201,10 +204,9 @@ fn owned_style((color, glyph): (COLORREF, &'static str)) -> (COLORREF, Cow<'stat
     (color, Cow::Borrowed(glyph))
 }
 
-/// `az ` モードの行頭アイコン。候補が種別・状態 (`Entry::azure`) を持てば
-/// それを使い、持たなければ従来どおり URL から種別だけを推定する。
+/// Azure DevOps 候補の行頭アイコン。専用検索ではコマンドや URL からも判定する。
 pub(super) fn azure_tile(badge: Option<&str>, entry: &Entry) -> Option<AzureTile> {
-    if badge != Some("AZURE DEVOPS") {
+    if badge != Some("AZURE DEVOPS") && (badge.is_some() || entry.azure.is_none()) {
         return None;
     }
     let command_kind = match &entry.action {
@@ -229,9 +231,9 @@ pub(super) fn azure_tile(badge: Option<&str>, entry: &Entry) -> Option<AzureTile
             closed: false,
         });
     }
-    let url_kind = command_kind.or_else(|| azure_icon_kind(badge, &entry.path))?;
     let Some(meta) = &entry.azure else {
-        let (color, glyph) = kind_style(url_kind);
+        let kind = command_kind.or_else(|| azure_icon_kind(badge, &entry.path))?;
+        let (color, glyph) = kind_style(kind);
         return Some(AzureTile {
             color,
             glyph: Cow::Borrowed(glyph),

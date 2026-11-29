@@ -1,8 +1,8 @@
 use super::super::RowKind;
 use super::super::azure_marker::{Fill, Marker, Symbol, marker_for};
 use super::super::badge::{
-    AzureIconKind, action_tag, action_verb, azure_icon_kind, azure_tile, shows_live_search_hint,
-    work_item_style,
+    AzureIconKind, action_tag, action_verb, azure_icon_kind, azure_tile, entry_tag,
+    shows_live_search_hint, work_item_style,
 };
 use super::super::draw_row::section_count;
 use crate::azure_devops::WorkItemTypeStyle;
@@ -292,18 +292,35 @@ fn closed_items_are_dimmed_and_still_show_their_outcome() {
 }
 
 #[test]
-fn azure_tiles_only_appear_in_azure_mode_and_fall_back_to_the_url() {
+fn azure_tiles_use_metadata_in_normal_search_and_fall_back_to_the_url_in_azure_mode() {
     let with_meta = azure_entry(
         meta(crate::azure_devops::Kind::PullRequest, None, "active"),
         PR_URL,
     );
     assert!(azure_tile(Some("BOOKMARKS"), &with_meta).is_none());
+    assert_eq!(azure_tile(None, &with_meta).unwrap().glyph, "⇄");
 
     let mut without_meta = with_meta.clone();
     without_meta.azure = None;
     let tile = azure_tile(Some("AZURE DEVOPS"), &without_meta).unwrap();
     assert_eq!(tile.glyph, "⇄");
     assert!(tile.marker.is_none() && !tile.closed);
+    assert_eq!(entry_tag(&without_meta, None), "Link");
+    assert!(azure_tile(None, &without_meta).is_none());
+}
+
+#[test]
+fn normal_search_tags_azure_results_by_kind() {
+    use crate::azure_devops::Kind;
+
+    for (kind, tag) in [
+        (Kind::PullRequest, "PR"),
+        (Kind::WorkItem, "Work Item"),
+        (Kind::Project, "Project"),
+    ] {
+        let entry = azure_entry(meta(kind, None, ""), "https://dev.azure.com/org/project");
+        assert_eq!(entry_tag(&entry, None), tag);
+    }
 }
 
 fn api_style(color: (u8, u8, u8), icon: Option<&str>) -> WorkItemTypeStyle {

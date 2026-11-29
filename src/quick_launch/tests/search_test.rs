@@ -71,7 +71,7 @@ fn normal_search_prioritizes_title_matches_for_windows_then_tabs() {
     let expected = ["Mail - Outlook", "Outlook web", "Outlook", "Output log"];
     for results in [
         index.search("outl"),
-        search_entries(&previous, "outl", false, &index.ranking, true),
+        search_entries(&previous, "outl", false, &index.ranking, index.search_order),
     ] {
         assert_eq!(
             results

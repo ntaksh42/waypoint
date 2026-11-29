@@ -83,6 +83,7 @@ impl Index {
             bookmarks_lower,
             history,
             history_lower,
+            azure_enabled: settings.azure_devops.enabled,
             azure,
             azure_shortcuts,
             azure_new: super::azure_new::entries(&settings.azure_devops),
@@ -103,6 +104,7 @@ impl Index {
             codex_folders,
             codex_folders_lower,
             search_paths: settings.search_paths,
+            search_order: settings.into(),
             azure_recent: settings.include_azure_recent,
             web_search: settings
                 .include_web_search
@@ -173,6 +175,8 @@ impl Index {
         self.config_entries = config_entries;
         let settings = &config.settings.quick_launch;
         self.search_paths = settings.search_paths;
+        self.search_order = settings.into();
+        self.azure_enabled = settings.azure_devops.enabled;
         self.azure_recent = settings.include_azure_recent;
         self.web_search = settings
             .include_web_search
