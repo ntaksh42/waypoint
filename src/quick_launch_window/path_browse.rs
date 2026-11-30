@@ -23,8 +23,8 @@ use crate::quick_launch::{
     prefix_badge, same_dir, split_dir_prefix,
 };
 
-/// 1 回の列挙で保持する最大件数。
-const MAX_DIRS: usize = 200;
+/// 一覧表示と巡回に使う最大件数。補完の照合では全件を使う。
+const MAX_VISIBLE_DIRS: usize = 200;
 /// ファイル属性 `FILE_ATTRIBUTE_SYSTEM`。`$Recycle.Bin` や互換用ジャンクションを除く。
 const ATTRIBUTE_SYSTEM: u32 = 0x4;
 
@@ -91,6 +91,7 @@ pub(super) fn apply_results(state: &mut State, entry: Entry) -> Option<usize> {
         Some(
             dirs_matching(&list.names, prefix)
                 .into_iter()
+                .take(MAX_VISIBLE_DIRS)
                 .cloned()
                 .collect(),
         )
@@ -185,7 +186,6 @@ fn list_dirs(dir: &str) -> Vec<String> {
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort_by_key(|name| name.to_lowercase());
-    names.truncate(MAX_DIRS);
     names
 }
 
@@ -278,7 +278,7 @@ pub(super) fn plan_path_tab(state: &mut State, path: &str, shift: bool) -> Optio
         1 => Some(format!("{dir}{}\\", hits[0])),
         _ => {
             let common = common_prefix(&hits);
-            let matches: Vec<String> = hits.into_iter().cloned().collect();
+            let matches: Vec<String> = hits.into_iter().take(MAX_VISIBLE_DIRS).cloned().collect();
             let (index, text) = if prefix.is_empty() {
                 // 末尾 `\` の Tab は直下の一覧を出すだけ
                 (None, path.to_string())
@@ -351,5 +351,28 @@ mod tests {
 
         assert_eq!(take_reply(&slot, 1), None);
         assert_eq!(take_reply(&slot, 2), Some(reply));
+    }
+
+    #[test]
+    fn tab_can_complete_a_directory_beyond_the_display_limit() {
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let root = std::env::temp_dir().join(format!("waypoint-path-list-{id:x}"));
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..MAX_VISIBLE_DIRS {
+            std::fs::create_dir(root.join(format!("folder{index:03}"))).unwrap();
+        }
+        std::fs::create_dir(root.join("zebra")).unwrap();
+        let directory = format!("{}\\", root.display());
+        let mut state = State {
+            path_list: Some(PathList {
+                dir: directory.clone(),
+                names: list_dirs(&directory),
+            }),
+            ..State::default()
+        };
+        let completed = plan_path_tab(&mut state, &format!("{directory}zeb"), false);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(completed, Some(format!("{directory}zebra\\")));
     }
 }
