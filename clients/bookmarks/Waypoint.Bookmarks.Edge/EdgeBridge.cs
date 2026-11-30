@@ -79,11 +79,12 @@ public sealed class EdgeBridge : IBookmarkConnection
         var correlated = _correlatesSnapshots;
         // 更新前の拡張は reqId を返さないため、要求を送った後に届く一覧を受け取る。
         void ReceiveLegacySnapshot(BookmarkSnapshot snapshot) => completion.TrySetResult(snapshot);
-        if (correlated)
+        lock (_snapshotRequests)
         {
-            lock (_snapshotRequests) _snapshotRequests[requestId] = completion;
+            if (!ReferenceEquals(pipe, _current)) throw new IOException("Edge disconnected during refresh.");
+            _snapshotRequests[requestId] = completion;
         }
-        else SnapshotReceived += ReceiveLegacySnapshot;
+        if (!correlated) SnapshotReceived += ReceiveLegacySnapshot;
         try
         {
             await SendAsync(pipe, new { type = "requestSnapshot", reqId = requestId }, ct);
@@ -93,11 +94,8 @@ public sealed class EdgeBridge : IBookmarkConnection
         }
         finally
         {
-            if (correlated)
-            {
-                lock (_snapshotRequests) _snapshotRequests.Remove(requestId);
-            }
-            else SnapshotReceived -= ReceiveLegacySnapshot;
+            lock (_snapshotRequests) _snapshotRequests.Remove(requestId);
+            if (!correlated) SnapshotReceived -= ReceiveLegacySnapshot;
         }
     }
 

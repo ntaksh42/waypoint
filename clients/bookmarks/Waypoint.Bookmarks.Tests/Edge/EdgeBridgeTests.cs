@@ -10,6 +10,33 @@ namespace Waypoint.Bookmarks.Tests.Edge;
 public class EdgeBridgeTests
 {
     [Fact]
+    public async Task A_legacy_snapshot_request_fails_when_the_connection_closes()
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            Task<BookmarkSnapshot> refresh;
+            using (var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous))
+            {
+                await client.ConnectAsync(timeout.Token);
+                Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+                refresh = bridge.RequestSnapshotAsync(timeout.Token);
+                Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+            }
+
+            await Assert.ThrowsAsync<IOException>(() => refresh);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
+
+    [Fact]
     public async Task An_edit_gateway_cannot_write_to_a_reconnected_profile()
     {
         var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
