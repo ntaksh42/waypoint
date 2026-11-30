@@ -92,27 +92,41 @@ pub(super) fn position_window(window: HWND, rows_height: i32, dpi: u32) {
         } else {
             let _ = GetClientRect(window, &mut work);
         }
-        let width = scale(WINDOW_WIDTH, dpi);
-        // リストボックスの実高さは WM_SIZE (dispatch.rs) で
-        // `height - (PADDING + EDIT_HEIGHT + 6) - (FOOTER_GAP + FOOTER_HEIGHT)` に決まる。
-        // ここで組み立てる height は逆算で、その式が rows_height と一致する
-        // よう、検索窓の帯と下端の操作ヒント帯の分だけ足す。
-        let height = scale(
-            PADDING + EDIT_HEIGHT + 6 + rows_height + FOOTER_GAP + FOOTER_HEIGHT,
-            dpi,
-        );
-        let x = work.left + (work.right - work.left - width) / 2;
-        let y = work.top + (work.bottom - work.top - height) / 2;
+        let target = launcher_rect(work, rows_height, dpi);
         // 打鍵のたびに呼ばれ、件数が同じなら位置も大きさも変わらない。
         // 同じ値での MoveWindow もウィンドウ全体の再描画を起こすので省く
         let mut current = RECT::default();
-        if GetWindowRect(window, &mut current).is_ok()
-            && (current.left, current.top, current.right, current.bottom)
-                == (x, y, x + width, y + height)
-        {
+        if GetWindowRect(window, &mut current).is_ok() && current == target {
             return;
         }
-        let _ = MoveWindow(window, x, y, width, height, true);
+        let _ = MoveWindow(
+            window,
+            target.left,
+            target.top,
+            target.right - target.left,
+            target.bottom - target.top,
+            true,
+        );
+    }
+}
+
+pub(super) fn launcher_rect(work: RECT, rows_height: i32, dpi: u32) -> RECT {
+    let work_width = (work.right - work.left).max(1);
+    let work_height = (work.bottom - work.top).max(1);
+    let width = scale(WINDOW_WIDTH, dpi).min(work_width);
+    // WM_SIZE で検索欄と操作ヒント帯を除くと rows_height になる。
+    let height = scale(
+        PADDING + EDIT_HEIGHT + 6 + rows_height + FOOTER_GAP + FOOTER_HEIGHT,
+        dpi,
+    )
+    .min(work_height);
+    let left = work.left + (work_width - width) / 2;
+    let top = work.top + (work_height - height) / 2;
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
     }
 }
 
