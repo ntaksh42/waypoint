@@ -136,6 +136,44 @@ public class EditSessionTests
     }
 
     [Fact]
+    public async Task Undoing_a_creation_preserves_bookmarks_added_outside_the_editor()
+    {
+        var session = NewSession();
+        var id = await session.CreateFolderAsync(FakeBookmarkGateway.BarId, "new");
+        var external = _store.AddBookmark(id, "External", "https://example.com/");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ToUndoEntry("create")!.ApplyAsync());
+        Assert.NotNull(_store.ToTree().Find(external));
+    }
+
+    [Fact]
+    public async Task Retrying_a_partial_undo_does_not_repeat_successful_steps()
+    {
+        var calls = new List<string>();
+        var fail = true;
+        var entry = new UndoEntry("two edits", new Func<Task>[]
+        {
+            () =>
+            {
+                calls.Add("first");
+                if (fail) throw new InvalidOperationException("Temporary failure");
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                calls.Add("second");
+                return Task.CompletedTask;
+            },
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(entry.ApplyAsync);
+        fail = false;
+        await entry.ApplyAsync();
+
+        Assert.Equal(new[] { "second", "first", "first" }, calls);
+    }
+
+    [Fact]
     public async Task Session_tracks_order_without_a_fresh_snapshot()
     {
         var session = NewSession();

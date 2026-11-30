@@ -171,7 +171,10 @@ fn remove_paths_removes_matching_items_inside_submenus() {
         cfg.item_paths(),
         vec![r"C:\keep", r"C:\work\gone", r"C:\keep2"]
     );
-    let removed = cfg.remove_paths(&[r"c:\WORK\gone".to_string()]);
+    let mut document = serde_json::to_value(&cfg).unwrap();
+    let removed =
+        super::prune::prune_document(&mut document, &mut cfg, &[r"C:\work\gone".to_string()])
+            .unwrap();
 
     assert_eq!(
         removed,
@@ -181,13 +184,35 @@ fn remove_paths_removes_matching_items_inside_submenus() {
 }
 
 #[test]
-fn unicode_path_case_is_consistent_for_favorites_and_pruning() {
+fn favorites_deduplicate_unicode_paths_ignoring_case() {
     let mut cfg = Config::default();
     cfg.items.push(folder("Project", r"C:\Ärger"));
     assert!(!cfg.add_item_if_new(folder("Again", r"c:\ärger")));
     assert_eq!(cfg.items.len(), 1);
-    assert_eq!(cfg.remove_paths(&[r"c:\ärger".into()]).len(), 1);
-    assert!(cfg.items.is_empty());
+}
+
+#[test]
+fn pruning_keeps_existing_case_distinct_paths() {
+    let mut cfg = Config {
+        items: vec![
+            folder("Existing", r"C:\workspace\Project"),
+            folder("Missing", r"C:\workspace\project"),
+        ],
+        ..Config::default()
+    };
+    let missing = crate::config::find_missing(&cfg.item_paths(), |path| {
+        Ok(path.as_os_str() != r"C:\workspace\project")
+    });
+
+    assert_eq!(missing, [r"C:\workspace\project"]);
+    let mut document = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(
+        super::prune::prune_document(&mut document, &mut cfg, &missing)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(cfg.item_paths(), [r"C:\workspace\Project"]);
 }
 
 #[test]

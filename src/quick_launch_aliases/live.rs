@@ -49,7 +49,7 @@ impl LiveAliasTarget {
 
 pub(super) fn supports(entry: &Entry) -> bool {
     match &entry.action {
-        Action::FocusWindow(_) => true,
+        Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => true,
         Action::FocusBrowserTab(tab) => tab.source.is_some(),
         _ => false,
     }
@@ -73,6 +73,15 @@ impl LiveAliases {
     pub(crate) fn begin(&self, entry: &Entry) -> Result<Option<LiveAliasTarget>, String> {
         let target =
             match &entry.action {
+                Action::FocusAliasedWindow(instance) => {
+                    let key = LiveKey::Window(*instance);
+                    let target = self
+                        .0
+                        .iter()
+                        .find(|(target, _)| target.key() == key && key.is_current())
+                        .ok_or_else(|| "This window is no longer open".to_owned())?;
+                    return Ok(Some(target.0.clone()));
+                }
                 Action::FocusWindow(hwnd) => {
                     if let Some((target, _)) = self.0.iter().find(|(target, _)| {
                         target.key().matches(entry) && target.key().is_current()
@@ -136,20 +145,6 @@ impl LiveAliases {
         self.0
             .iter()
             .any(|(_, aliases)| aliases.iter().any(|alias| alias.starts_with(&term)))
-    }
-
-    pub(crate) fn window_selection_is_stale(&self, entry: &Entry, query: &str) -> bool {
-        if !matches!(entry.action, Action::FocusWindow(_)) || query.contains(char::is_whitespace) {
-            return false;
-        }
-        let term = query.to_lowercase();
-        !term.is_empty()
-            && self.0.iter().any(|(target, aliases)| {
-                let key = target.key();
-                key.matches(entry)
-                    && aliases.iter().any(|alias| alias.starts_with(&term))
-                    && !key.is_current()
-            })
     }
 
     pub(crate) fn lookup(&self, term: &str) -> (Vec<LiveKey>, Vec<LiveKey>) {

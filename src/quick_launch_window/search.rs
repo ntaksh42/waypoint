@@ -162,22 +162,23 @@ pub(super) fn update_results(state: &RefCell<State>) {
                     state.previous_query.as_deref(),
                     &query,
                     state.results.len(),
-                ) {
-                crate::quick_launch::search_entries(
+                )
+                && let Some(refined) = crate::quick_launch::try_refine_entries(
                     &state.results,
                     search_term,
-                    state.index.search_paths,
+                    state.index.search_paths_for(&query),
                     &state.index.ranking,
                     if crate::quick_launch::prefix_badge(&query).is_none() {
                         state.index.search_order
                     } else {
                         crate::quick_launch::SearchOrder::BestMatchFirst
                     },
-                )
-                .into_iter()
-                .take(MAX_LIST_RESULTS)
-                .cloned()
-                .collect()
+                ) {
+                refined
+                    .into_iter()
+                    .take(MAX_LIST_RESULTS)
+                    .cloned()
+                    .collect()
             } else {
                 state
                     .index
@@ -272,8 +273,12 @@ pub(super) fn update_results(state: &RefCell<State>) {
         if state.empty_message.is_none() {
             state.empty_message = azure_notice(&query, azure_cache_notice(&query));
         }
-        // パス候補や計算結果を足した結果は絞り込みの母集団にしない
-        state.previous_query = (!is_path && !is_calculation).then(|| query.clone());
+        // 入力の一致で出た候補ではないため、絞り込みの母集団にしない
+        let tab_setup = state
+            .results
+            .first()
+            .is_some_and(|entry| entry.action == crate::quick_launch::Action::OpenTabSetupGuide);
+        state.previous_query = (!is_path && !is_calculation && !tab_setup).then(|| query.clone());
         let (labels, rows) = build_rows(&state.results, &section_headers);
         let (labels, rows) =
             super::list::with_message(labels, rows, state.empty_message.as_deref());
@@ -457,6 +462,8 @@ fn local_search_scope(query: &str) -> Option<(&'static str, &str)> {
         || query.starts_with(crate::quick_launch::WORKSPACE_PREFIX)
         || query.starts_with(crate::quick_launch::AGENT_SESSIONS_PREFIX)
         || query.starts_with(crate::quick_launch::ALIAS_LIST_PREFIX)
+        // Windows 設定の照合キーワードは表示用の Entry には含まれない
+        || query.starts_with(crate::quick_launch::WINDOWS_SETTINGS_PREFIX)
         // `?` の一覧は `??` の Web 検索の母集団にならない
         || query.starts_with(crate::quick_launch::PREFIX_LIST_QUERY)
     {

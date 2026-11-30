@@ -24,10 +24,13 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
 
     private readonly HashSet<string> _expandedFolderIds = new();
     private readonly List<UndoEntry> _undoStack = new();
+    private Dictionary<string, string> _restoredIds = new();
     private readonly List<CommandBase> _commands = new();
 
     private BookmarkTree _tree = BookmarkTree.Empty;
-    private bool _hasReceivedSnapshot;
+    private BookmarkSnapshot? _displayedSnapshot;
+    private bool _hasConnectionSnapshot;
+    private int _connectionEpoch;
     private bool _isConnected;
     private bool _isBusy;
     private bool _isRebuilding;
@@ -51,7 +54,9 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         _log = log;
 
         LaunchEdgeCommand = Add(new RelayCommand(LaunchEdge, () => !IsConnected));
-        RefreshCommand = AddAsync(() => RunExclusiveAsync(connection.RequestSnapshotAsync), () => CanEdit);
+        RefreshCommand = AddAsync(
+            () => RunExclusiveAsync(RefreshSnapshotAsync, requiresSnapshot: false),
+            () => IsConnected && !IsBusy);
         UndoCommand = AddAsync(UndoAsync, () => CanEdit && _undoStack.Count > 0);
         NewFolderCommand = AddAsync(NewFolderAsync, () => CanEdit);
         RenameFolderCommand = AddAsync(RenameFolderAsync, () => CanEdit && SelectedFolder?.Node is { IsRoot: false });
@@ -100,7 +105,7 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         }
     }
 
-    private bool CanEdit => IsConnected && !IsBusy;
+    private bool CanEdit => IsConnected && !IsBusy && _hasConnectionSnapshot;
 
     /// <summary>一覧のセル編集を止めるとき true。</summary>
     public bool IsReadOnly => !CanEdit;
@@ -198,20 +203,36 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
 
     private void OnConnectionChanged(bool connected)
     {
+        if (!connected)
+        {
+            _connectionEpoch++;
+            _hasConnectionSnapshot = false;
+            // 次の接続は別の Edge プロファイルかもしれない。
+            _undoStack.Clear();
+            _restoredIds = new();
+        }
         IsConnected = connected;
         UpdateStatus();
     }
 
     private void OnSnapshot(BookmarkSnapshot snapshot)
     {
+        if (ReferenceEquals(_displayedSnapshot, snapshot)) return;
+        var first = _displayedSnapshot is null;
+        _displayedSnapshot = snapshot;
         _tree = snapshot.Tree;
-        if (!_hasReceivedSnapshot)
+        if (first)
         {
-            _hasReceivedSnapshot = true;
             _backups.Save(snapshot.RawJson);
             foreach (var root in _tree.Roots) _expandedFolderIds.Add(root.Id);
         }
         RebuildFolders();
+        if (!_hasConnectionSnapshot)
+        {
+            _hasConnectionSnapshot = true;
+            UpdateStatus();
+            OnEditabilityChanged();
+        }
     }
 
     // ---- 表示の組み立て ----
@@ -307,7 +328,7 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
 
     private void UpdateStatus()
     {
-        if (!_hasReceivedSnapshot)
+        if (_displayedSnapshot is null || (IsConnected && !_hasConnectionSnapshot))
         {
             StatusText = IsConnected ? "Loading bookmarks…" : "Open Edge with the Waypoint Tab Bridge extension enabled.";
             return;
@@ -329,12 +350,12 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
     private List<RowViewModel> SelectedRows() => Rows.Where(r => r.IsSelected).ToList();
 
     /// <summary>同時に 1 つの操作だけ実行する。失敗は通知し、書き込みがあれば最新のスナップショットが届くまで待つ。</summary>
-    private async Task RunExclusiveAsync(Func<Task> action)
+    private async Task RunExclusiveAsync(Func<Task> action, bool requiresSnapshot = true)
     {
-        if (IsBusy) return;
+        if (IsBusy || !IsConnected || (requiresSnapshot && !_hasConnectionSnapshot)) return;
         IsBusy = true;
+        var epoch = _connectionEpoch;
         var commandsBefore = _connection.CommandCount;
-        var nextSnapshot = _connection.WhenNextSnapshot();
         try
         {
             await action();
@@ -346,13 +367,36 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         }
         finally
         {
-            // 次の操作が古い並びを見ないよう、Edge から最新のスナップショットが届くまで待つ
-            if (_connection.CommandCount != commandsBefore)
+            // 一括処理の途中に届いた一覧で、次の編集を始めないようにする
+            if (_connectionEpoch == epoch && _connection.CommandCount != commandsBefore)
             {
-                try { await nextSnapshot.WaitAsync(_snapshotWait); }
-                catch (TimeoutException) { }
+                try { await RefreshSnapshotAsync(); }
+                catch (Exception e)
+                {
+                    _log.Error(e.ToString());
+                    _dialogs.ShowWarning(AppTitle, e.Message);
+                }
             }
             IsBusy = false;
+        }
+    }
+
+    private async Task RefreshSnapshotAsync()
+    {
+        using var timeout = new System.Threading.CancellationTokenSource(_snapshotWait);
+        try
+        {
+            var received = await _connection.RequestSnapshotAsync(timeout.Token);
+            OnSnapshot(_connection.LatestSnapshot ?? received);
+        }
+        catch (Exception e)
+        {
+            _hasConnectionSnapshot = false;
+            UpdateStatus();
+            OnEditabilityChanged();
+            if (e is OperationCanceledException && timeout.IsCancellationRequested)
+                throw new TimeoutException("Edge did not send a fresh bookmark list. Try Refresh.", e);
+            throw;
         }
     }
 
@@ -361,14 +405,15 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
     {
         if (backupFirst && _connection.LatestSnapshot is { } snapshot) _backups.Save(snapshot.RawJson);
 
-        var session = new EditSession(_connection, _tree);
+        var epoch = _connectionEpoch;
+        var session = new EditSession(_connection.OpenEditGateway(), _tree, _restoredIds);
         try
         {
             await body(session);
         }
         finally
         {
-            if (session.ToUndoEntry(label) is { } entry)
+            if (_connectionEpoch == epoch && session.ToUndoEntry(label) is { } entry)
             {
                 _undoStack.Add(entry);
                 if (_undoStack.Count > MaxUndoEntries) _undoStack.RemoveAt(0);
@@ -380,10 +425,13 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
     {
         if (_undoStack.Count == 0) return Task.CompletedTask;
         var entry = _undoStack[^1];
-        _undoStack.RemoveAt(_undoStack.Count - 1);
+        var epoch = _connectionEpoch;
         return RunExclusiveAsync(async () =>
         {
             await entry.ApplyAsync();
+            if (_connectionEpoch != epoch) return;
+            _undoStack.RemoveAt(_undoStack.Count - 1);
+            if (_undoStack.Count == 0) _restoredIds.Clear();
             _log.Info($"undo: {entry.Label}");
         });
     }

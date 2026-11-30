@@ -41,6 +41,8 @@ pub(super) type Score = (u8, i64, (u64, u64));
 
 /// スコア付きの一致。`rank_matches` へ渡す前の中間表現。
 type ScoredMatch<'a> = (Score, usize, &'a Entry);
+type MatchRank = ((u8, u8), u8, Reverse<i64>, (u64, u64));
+type RankedMatch<'a> = ((MatchRank, usize), &'a Entry);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) enum SearchOrder {
@@ -82,7 +84,7 @@ impl SearchOrder {
         match self {
             Self::OpenTargetsFirst => (
                 match (tier, &entry.action) {
-                    (0..=3, Action::FocusWindow(_)) => 0,
+                    (0..=3, Action::FocusWindow(_) | Action::FocusAliasedWindow(_)) => 0,
                     (0..=3, Action::FocusBrowserTab(_)) => 1,
                     _ => 2,
                 },
@@ -96,7 +98,9 @@ impl SearchOrder {
                         SearchSource::AzureDevOps
                     } else {
                         match &entry.action {
-                            Action::FocusWindow(_) => SearchSource::Windows,
+                            Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => {
+                                SearchSource::Windows
+                            }
                             Action::FocusBrowserTab(_) => SearchSource::Tabs,
                             Action::OpenFolder(_) => SearchSource::Folders,
                             Action::OpenWithDefaultHandler => SearchSource::Files,
@@ -120,6 +124,7 @@ impl SearchOrder {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn search_entries<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
     query: &str,
@@ -127,8 +132,36 @@ pub(crate) fn search_entries<'a>(
     ranking: &Ranking,
     search_order: SearchOrder,
 ) -> Vec<&'a Entry> {
+    rank_unindexed(entries, query, search_paths, ranking, search_order)
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect()
+}
+
+/// 前回の結果には元の索引順が無いので、同点の場合は索引から検索し直す。
+pub(crate) fn try_refine_entries<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+    query: &str,
+    search_paths: bool,
+    ranking: &Ranking,
+    search_order: SearchOrder,
+) -> Option<Vec<&'a Entry>> {
+    let ranked = rank_unindexed(entries, query, search_paths, ranking, search_order);
+    if ranked.windows(2).any(|pair| (pair[0].0).0 == (pair[1].0).0) {
+        return None;
+    }
+    Some(ranked.into_iter().map(|(_, entry)| entry).collect())
+}
+
+fn rank_unindexed<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+    query: &str,
+    search_paths: bool,
+    ranking: &Ranking,
+    search_order: SearchOrder,
+) -> Vec<RankedMatch<'a>> {
     let terms = lower_terms(query);
-    rank_matches(
+    sort_matches(
         entries
             .into_iter()
             .enumerate()
@@ -328,14 +361,27 @@ fn rank_matches<'a>(
     scored: impl Iterator<Item = ScoredMatch<'a>>,
     search_order: SearchOrder,
 ) -> Vec<&'a Entry> {
+    sort_matches(scored, search_order)
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect()
+}
+
+fn sort_matches<'a>(
+    scored: impl Iterator<Item = ScoredMatch<'a>>,
+    search_order: SearchOrder,
+) -> Vec<RankedMatch<'a>> {
     let mut matches: Vec<_> = scored
         .map(|((tier, fuzzy_score, usage), order, entry)| {
             let priority = search_order.priority(tier, entry);
-            ((priority, tier, Reverse(fuzzy_score), usage, order), entry)
+            (
+                ((priority, tier, Reverse(fuzzy_score), usage), order),
+                entry,
+            )
         })
         .collect();
     matches.sort_by_key(|(key, _)| *key);
-    matches.into_iter().map(|(_, entry)| entry).collect()
+    matches
 }
 
 /// 同じパスを指す項目 (config の Folder / Recent Folders / Frequent

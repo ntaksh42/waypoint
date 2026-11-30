@@ -20,6 +20,15 @@ use crate::quick_launch_aliases::{Aliases, LiveAliasTarget, parse};
 
 pub(super) const LIVE_ALIAS_TIMER: usize = 1;
 
+fn watches_live_aliases(state: &State, query: &str) -> bool {
+    let live = &state.index.aliases.live;
+    if query.starts_with(crate::quick_launch::ALIAS_LIST_PREFIX) {
+        !live.is_empty()
+    } else {
+        live.matches_query(query)
+    }
+}
+
 /// 別名を検索中だけ監視し、別アプリが対象を閉じた場合も表示から外す。
 pub(super) fn watch_live_results(state: &RefCell<State>, query: &str) {
     if query.is_empty() {
@@ -27,9 +36,7 @@ pub(super) fn watch_live_results(state: &RefCell<State>, query: &str) {
     }
     let window = {
         let state = state.borrow();
-        state
-            .window
-            .filter(|_| state.index.aliases.live.matches_query(query))
+        state.window.filter(|_| watches_live_aliases(&state, query))
     };
     if let Some(window) = window {
         unsafe { SetTimer(Some(window), LIVE_ALIAS_TIMER, 250, None) };
@@ -44,7 +51,7 @@ pub(super) fn check_live_results(window: HWND) {
                 && state
                     .previous_query
                     .as_ref()
-                    .is_some_and(|query| state.index.aliases.live.matches_query(query));
+                    .is_some_and(|query| watches_live_aliases(&state, query));
             let changed = watching && state.index.prune_live_aliases();
             if changed {
                 state.previous_query = None;
@@ -181,14 +188,11 @@ pub(super) fn commit() {
                 state.index.aliases.live.set(target.clone(), aliases);
                 Ok(())
             }
-            Ok(None) => {
-                state.index.aliases.set(&editing.target, aliases);
-                state
-                    .index
-                    .aliases
-                    .save()
-                    .map_err(|error| format!("Could not save aliases: {error}"))
-            }
+            Ok(None) => state
+                .index
+                .aliases
+                .set_and_save(&editing.target, aliases)
+                .map_err(|error| format!("Could not save aliases: {error}")),
             Err(error) => Err(error.clone()),
         });
         match result {
@@ -289,6 +293,83 @@ mod tests {
     use crate::window_instance::WindowMarker;
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
     use windows::core::w;
+
+    fn prepare_window_alias() -> (HWND, HWND, HWND, HWND) {
+        let create_window = || unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("Alias test"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let (owner, target) = (create_window(), create_window());
+        super::super::ensure_window(owner).unwrap();
+        let (window, edit) = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let entry = Entry {
+                name: "Test window".into(),
+                action: crate::quick_launch::Action::FocusWindow(target.0 as isize),
+                path: String::new(),
+                breadcrumb: String::new(),
+                azure: None,
+                branch: None,
+            };
+            let aliases = &mut state.index.aliases.live;
+            let alias = aliases.begin(&entry).unwrap().unwrap();
+            aliases.set(alias, vec!["test".into()]);
+            state.index.windows.push(entry);
+            (state.window.unwrap(), state.edit.unwrap())
+        });
+        (owner, target, window, edit)
+    }
+
+    #[test]
+    fn alias_list_removes_a_closed_window_without_more_typing() {
+        let (owner, target, window, edit) = prepare_window_alias();
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+        set_text(edit, "al ");
+        let before = STATE.with(|state| state.borrow().results.len());
+        let timer_was_armed = unsafe { KillTimer(Some(window), LIVE_ALIAS_TIMER).is_ok() };
+        unsafe { DestroyWindow(target).unwrap() };
+        check_live_results(window);
+        let after = STATE.with(|state| state.borrow().results.len());
+        unsafe {
+            DestroyWindow(window).unwrap();
+            DestroyWindow(owner).unwrap();
+        }
+        assert_eq!(before, 1);
+        assert_eq!(after, 0);
+        assert!(timer_was_armed);
+    }
+
+    #[test]
+    fn an_alias_row_cannot_execute_after_its_window_identity_changes() {
+        let (owner, target, window, edit) = prepare_window_alias();
+        set_text(edit, "al ");
+        let new_marker = WindowMarker::attach(target).unwrap();
+        super::super::input::queue_selected();
+        let pending = STATE.with(|state| state.borrow_mut().pending.take());
+        drop(new_marker);
+        unsafe {
+            DestroyWindow(target).unwrap();
+            DestroyWindow(window).unwrap();
+            DestroyWindow(owner).unwrap();
+        }
+        assert!(pending.is_none());
+    }
 
     #[test]
     fn tab_alias_survives_another_profile_update_and_index_install() {

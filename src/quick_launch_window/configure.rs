@@ -70,6 +70,9 @@ pub fn install_index(mut index: Index, config: &Config, dynamic: &Menus) {
                 index.aliases.live = std::mem::take(&mut state.index.aliases.live);
             }
             index.prune_live_aliases();
+            if let Some(ranking) = crate::quick_launch_history::Ranking::latest() {
+                index.ranking = ranking;
+            }
             state.index = index;
             state.previous_query = None;
             state.window.is_some()

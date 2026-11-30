@@ -227,7 +227,7 @@ pub(super) fn run() {
         return;
     }
     match operation {
-        Operation::Run => super::input::queue_selected(),
+        Operation::Run => super::input::queue_selected_as(target.action),
         Operation::Browse => super::path_browse::on_tab(),
         Operation::RunElevated => super::input::queue_selected_elevated(),
         Operation::CloseWindow => super::input::close_selected_window(),

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 
 namespace Waypoint.Settings;
 
@@ -10,6 +11,7 @@ public sealed class ConfigStore
 {
     private const uint WmApp = 0x8000;
     private const uint WmReloadConfig = WmApp + 3;
+    private const string WriteMutexName = @"Local\waypoint_config_write";
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint FindWindow(string className, string? windowName);
@@ -19,8 +21,17 @@ public sealed class ConfigStore
     private static extern bool PostMessage(nint hwnd, uint msg, nuint wParam, nint lParam);
 
     public JsonObject Root { get; private set; } = new();
-    public string ConfigPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "waypoint", "config.json");
+    public string ConfigPath { get; }
+    private readonly bool _notifyTray;
+
+    public ConfigStore() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "waypoint", "config.json"), notifyTray: true) { }
+
+    internal ConfigStore(string configPath, bool notifyTray = false)
+    {
+        ConfigPath = configPath;
+        _notifyTray = notifyTray;
+    }
     private string SharedSettingsPath => Path.Combine(Path.GetDirectoryName(ConfigPath)!, "shared.json");
     // 最後に読んだ / 書いた config.json の内容。保存前に外部からの変更
     // (別の設定画面・Quick Launch のお気に入り登録) を検出するのに使う。
@@ -28,10 +39,10 @@ public sealed class ConfigStore
 
     public void Load()
     {
-        if (File.Exists(ConfigPath))
+        _diskText = ReadDiskText();
+        if (_diskText is { } text)
         {
-            _diskText = File.ReadAllText(ConfigPath);
-            Root = JsonNode.Parse(_diskText) as JsonObject
+            Root = JsonNode.Parse(text) as JsonObject
                 ?? throw new InvalidDataException("config.json must be a JSON object.");
             EnsureShape();
             ApplySharedSettings();
@@ -44,7 +55,7 @@ public sealed class ConfigStore
         Root = TryReadObject(Path.ChangeExtension(ConfigPath, "bak.json")) ?? DefaultConfig();
         EnsureShape();
         ApplySharedSettings();
-        Save();
+        Save(expectedDiskText: null);
     }
 
     private void ApplySharedSettings()
@@ -58,21 +69,45 @@ public sealed class ConfigStore
         catch (JsonException) { return null; }
     }
 
-    public void Save()
+    public void Save(string? expectedDiskText)
     {
         EnsureShape();
         var options = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         var text = Root.ToJsonString(options);
-        WriteAtomic(ConfigPath, text);
-        _diskText = text;
-        try { WriteAtomic(SharedSettingsPath, Root["settings"]!.ToJsonString(options)); }
-        catch (IOException) { }
+        using var mutex = new Mutex(false, WriteMutexName);
+        try
+        {
+            if (!mutex.WaitOne(TimeSpan.FromSeconds(2)))
+                throw new IOException("Waypoint configuration is being saved. Try again.");
+        }
+        catch (AbandonedMutexException) { }
+        try
+        {
+            if (ReadDiskText() != expectedDiskText)
+                throw new IOException("The configuration changed again before saving. Review the latest version and try again.");
+            WriteAtomic(ConfigPath, text);
+            _diskText = text;
+            try { WriteAtomic(SharedSettingsPath, Root["settings"]!.ToJsonString(options)); }
+            catch (IOException) { }
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+        if (!_notifyTray) return;
         var tray = FindWindow("WaypointMessageWindow", null);
         if (tray != 0) _ = PostMessage(tray, WmReloadConfig, 0, 0);
     }
 
     /// <summary>読み込み後に config.json が他から書き換えられたか。</summary>
-    public bool ChangedOnDisk() => File.Exists(ConfigPath) && File.ReadAllText(ConfigPath) != _diskText;
+    public string? ReadDiskText()
+    {
+        try { return File.ReadAllText(ConfigPath); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    public bool ChangedOnDisk(string? diskText) => diskText != _diskText;
 
     public JsonObject Settings => RequireObject(Root, "settings");
     public JsonObject Variables => RequireObject(Root, "variables");

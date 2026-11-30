@@ -59,11 +59,7 @@ impl Index {
     ) {
         let original_len = entries.len();
         for key in keys {
-            if let Some(entry) = self.live_alias_entry(key) {
-                let mut entry = entry.clone();
-                if let Action::FocusBrowserTab(target) = &mut entry.action {
-                    target.focus_only = true;
-                }
+            if let Some(entry) = self.actionable_live_alias_entry(key) {
                 seen.push(key);
                 entries.push(entry);
             }
@@ -73,6 +69,19 @@ impl Index {
                 self.ranking.rank_lower(entry, &entry.path.to_lowercase())
             });
         }
+    }
+
+    pub(crate) fn actionable_live_alias_entry(&self, key: LiveKey) -> Option<Entry> {
+        let mut entry = self.live_alias_entry(key)?.clone();
+        match key {
+            LiveKey::Window(instance) => entry.action = Action::FocusAliasedWindow(instance),
+            LiveKey::Tab(..) => {
+                if let Action::FocusBrowserTab(target) = &mut entry.action {
+                    target.focus_only = true;
+                }
+            }
+        }
+        Some(entry)
     }
 
     pub(crate) fn live_alias_entry(&self, key: LiveKey) -> Option<&Entry> {

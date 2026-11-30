@@ -282,6 +282,9 @@ unsafe fn draw_entry_icon(
             Action::FocusWindow(hwnd) => {
                 draw_window_icon(draw.hDC, HWND(hwnd as *mut _), draw.rcItem, dpi)
             }
+            Action::FocusAliasedWindow(instance) => {
+                draw_window_icon(draw.hDC, HWND(instance.hwnd as *mut _), draw.rcItem, dpi)
+            }
             Action::OpenUrl(_) => draw_favicon_icon(
                 draw.hDC,
                 &entry.path,

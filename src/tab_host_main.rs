@@ -76,10 +76,12 @@ fn create_window() -> windows::core::Result<HWND> {
 fn forward_snapshots(window: HWND) {
     let mut input = io::stdin();
     while let Ok(Some(message)) = read_message(&mut input) {
-        let forwarded = send_snapshot(window, &message);
-        if let Ok(mut last) = LAST_SNAPSHOT.lock() {
-            *last = Some(message);
-        }
+        let forwarded = {
+            // 初回送信と再送を直列化し、古い一覧が新しい一覧の後に届かないようにする。
+            let mut last = LAST_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+            let message = last.insert(message);
+            send_snapshot(window, message)
+        };
         let _ = write_message(&serde_json::json!({
             "type": "ack",
             "connected": forwarded,
@@ -145,18 +147,33 @@ fn send_snapshot(sender: HWND, message: &[u8]) -> bool {
 }
 
 fn resend_last_snapshot(sender: isize) {
-    let last = LAST_SNAPSHOT.lock().ok().and_then(|last| last.clone());
-    let Some(snapshot) = last else {
+    let delivered = try_resend(
+        &LAST_SNAPSHOT,
+        |snapshot| send_snapshot(HWND(sender as *mut _), snapshot),
+        || std::thread::sleep(std::time::Duration::from_millis(200)),
+    );
+    if delivered.is_none() {
         // まだ一覧を受け取っていない。拡張に送り直してもらう
         let _ = write_message(&serde_json::json!({ "type": "resend" }));
-        return;
-    };
-    for _ in 0..5 {
-        if send_snapshot(HWND(sender as *mut _), &snapshot) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+fn try_resend(
+    latest: &Mutex<Option<Vec<u8>>>,
+    mut send: impl FnMut(&[u8]) -> bool,
+    mut wait: impl FnMut(),
+) -> Option<bool> {
+    for _ in 0..5 {
+        let delivered = {
+            let snapshot = latest.lock().ok()?;
+            send(snapshot.as_deref()?)
+        };
+        if delivered {
+            return Some(true);
+        }
+        wait();
+    }
+    Some(false)
 }
 
 extern "system" fn window_proc(
@@ -207,5 +224,28 @@ extern "system" fn window_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, WPARAM(0), lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resending_after_a_timeout_uses_the_newest_snapshot() {
+        let latest = Mutex::new(Some(vec![1]));
+        let mut sent = Vec::new();
+        let delivered = try_resend(
+            &latest,
+            |snapshot| {
+                sent.push(snapshot[0]);
+                sent.len() > 1
+            },
+            || {
+                *latest.lock().unwrap() = Some(vec![2]);
+            },
+        );
+        assert_eq!(delivered, Some(true));
+        assert_eq!(sent, [1, 2]);
     }
 }

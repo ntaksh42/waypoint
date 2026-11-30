@@ -72,7 +72,8 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         let _ = shell::open(&entry.path, mode, origin);
                     }
                     // 前面化は検索窓を隠す前に完了している (queue_selected)。
-                    quick_launch::Action::FocusWindow(_) => {}
+                    quick_launch::Action::FocusWindow(_)
+                    | quick_launch::Action::FocusAliasedWindow(_) => {}
                     quick_launch::Action::FocusBrowserTab(target) => {
                         if !crate::browser_tabs::request_focus(&target)
                             && !target.focus_only
@@ -136,7 +137,7 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         let _ = crate::browser_tabs::open_setup_guide();
                     }
                     quick_launch::Action::CopyResult => {
-                        let _ = crate::clipboard::set_text(&entry.path);
+                        let _ = crate::clipboard::set_text(hwnd, &entry.path);
                     }
                     // URL は候補の組み立て時に確定済み (FR-9.21)
                     quick_launch::Action::WebSearch => {
@@ -158,8 +159,8 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     }
                     // 確認なしで即時終了する (FR-9.15.2)。失敗 (UIPI 等) は
                     // FR-9.4 のネットワークパス確認と同じく黙って無視する
-                    quick_launch::Action::KillProcess(pid) => {
-                        crate::process::kill(pid);
+                    quick_launch::Action::KillProcess(process) => {
+                        crate::process::kill(process);
                     }
                 }
             }

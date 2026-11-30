@@ -55,7 +55,9 @@ pub use path_entry::{
 };
 pub use prefix_list::PREFIX_LIST_QUERY;
 pub(crate) use prefix_list::prefix_list_entries;
-pub(crate) use rank::{SearchOrder, search_entries};
+#[cfg(test)]
+pub(crate) use rank::search_entries;
+pub(crate) use rank::{SearchOrder, try_refine_entries};
 pub(crate) use scoring::highlight_ranges;
 pub(crate) use snapshot::Snapshot;
 pub use windows_settings::WINDOWS_SETTINGS_PREFIX;
@@ -270,6 +272,7 @@ impl Entry {
                 icon: None,
             }),
             Action::FocusWindow(_)
+            | Action::FocusAliasedWindow(_)
             | Action::FocusBrowserTab(_)
             | Action::OpenUrl(_)
             | Action::OpenInTerminal
@@ -368,7 +371,7 @@ pub fn kill_process_entries() -> Vec<Entry> {
     // 同点時は並び順が効くので、空入力でも打鍵後でもアプリが上に出る
     processes.sort_by_cached_key(|process| {
         (
-            !titles.contains_key(&process.pid),
+            !titles.contains_key(&process.identity.pid),
             process.name.to_lowercase(),
         )
     });
@@ -376,14 +379,14 @@ pub fn kill_process_entries() -> Vec<Entry> {
         .into_iter()
         .map(|process| Entry {
             azure: None,
-            breadcrumb: match titles.get(&process.pid) {
-                Some(title) => format!("App: {title} — PID {}", process.pid),
-                None => format!("Background — PID {}", process.pid),
+            breadcrumb: match titles.get(&process.identity.pid) {
+                Some(title) => format!("App: {title} — PID {}", process.identity.pid),
+                None => format!("Background — PID {}", process.identity.pid),
             },
-            // 行頭のアイコンを実行ファイルから引く (取れないプロセスは空 → 汎用アイコン)
-            path: crate::process::process_path_of_pid(process.pid).unwrap_or_default(),
+            // 行頭のアイコンを一覧取得時の実行ファイルから引く
+            path: process.path,
             name: process.name,
-            action: Action::KillProcess(process.pid),
+            action: Action::KillProcess(process.identity),
             branch: None,
         })
         .collect()

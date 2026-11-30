@@ -12,6 +12,10 @@ use super::super::{
 use crate::azure_devops::WorkItemTypeStyle;
 use crate::quick_launch::Action;
 
+fn kill_process(pid: u32) -> Action {
+    Action::KillProcess(crate::process::ProcessIdentity { pid, created: 0 })
+}
+
 #[test]
 fn live_search_hint_is_only_shown_in_azure_mode() {
     assert!(shows_live_search_hint(Some("AZURE DEVOPS")));
@@ -65,10 +69,7 @@ fn action_tags_name_the_candidate_kind() {
         focus_only: false,
     });
     assert_eq!(action_tag(&tab, None, "").0, "Tab");
-    assert_eq!(
-        action_tag(&Action::KillProcess(4), Some("KILL"), "").0,
-        "Kill"
-    );
+    assert_eq!(action_tag(&kill_process(4), Some("KILL"), "").0, "Kill");
     // `cc ` のフォルダ候補 (path を持つ ReplaceQuery) はフォルダとして見せる
     assert_eq!(
         action_tag(&Action::ReplaceQuery("cc x".into()), None, r"E:\x").0,
@@ -93,7 +94,7 @@ fn candidate_tags_use_their_kind_color() {
             LINK_TAG_COLORS,
         ),
         (Action::LaunchApp, APP_TAG_COLORS),
-        (Action::KillProcess(1), KILL_TAG_COLORS),
+        (kill_process(1), KILL_TAG_COLORS),
     ] {
         let (_, style) = action_tag(&action, None, "");
         assert_eq!(
@@ -136,7 +137,7 @@ fn azure_candidates_are_tagged_by_url_only_in_azure_mode() {
 fn footer_verbs_describe_what_enter_does() {
     assert_eq!(action_verb(&Action::FocusWindow(1)), "Switch \u{21B5}");
     assert_eq!(action_verb(&Action::LaunchApp), "Launch \u{21B5}");
-    assert_eq!(action_verb(&Action::KillProcess(4)), "Kill \u{21B5}");
+    assert_eq!(action_verb(&kill_process(4)), "Kill \u{21B5}");
     assert_eq!(action_verb(&Action::OpenHelp), "Open \u{21B5}");
 }
 

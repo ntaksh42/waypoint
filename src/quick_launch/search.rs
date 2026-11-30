@@ -120,6 +120,22 @@ fn azure_breadcrumb_key(entry: &Entry) -> String {
 }
 
 impl Index {
+    pub(crate) fn search_paths_for(&self, query: &str) -> bool {
+        if [BOOKMARK_PREFIX, HISTORY_PREFIX, TABS_PREFIX]
+            .iter()
+            .any(|prefix| query.starts_with(prefix))
+        {
+            true
+        } else if [WINDOW_PREFIX, APPS_PREFIX]
+            .iter()
+            .any(|prefix| query.starts_with(prefix))
+        {
+            false
+        } else {
+            self.search_paths
+        }
+    }
+
     /// 閉じたウィンドウの候補を索引から外す (FR-9.8.5)。フル再構築せず、
     /// 次の `refresh_dynamic` までの間だけ一覧に残らないようにする。
     pub(crate) fn remove_window(&mut self, hwnd: isize) {
@@ -177,7 +193,7 @@ impl Index {
                 &self.bookmarks,
                 &self.bookmarks_lower,
                 rest,
-                true,
+                self.search_paths_for(query),
                 &self.ranking,
             );
         }
@@ -186,7 +202,7 @@ impl Index {
                 &self.history,
                 &self.history_lower,
                 rest,
-                true,
+                self.search_paths_for(query),
                 &self.ranking,
             );
         }
@@ -195,12 +211,18 @@ impl Index {
                 &self.windows,
                 &self.windows_lower,
                 rest,
-                false,
+                self.search_paths_for(query),
                 &self.ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(APPS_PREFIX) {
-            return search_entries_cached(&self.apps, &self.apps_lower, rest, false, &self.ranking);
+            return search_entries_cached(
+                &self.apps,
+                &self.apps_lower,
+                rest,
+                self.search_paths_for(query),
+                &self.ranking,
+            );
         }
         if let Some(rest) = query.strip_prefix(super::WINDOWS_SETTINGS_PREFIX) {
             if !self.windows_settings {
@@ -214,7 +236,13 @@ impl Index {
             if self.tabs.is_empty() {
                 return vec![&TAB_SETUP_GUIDE];
             }
-            return search_entries_cached(&self.tabs, &self.tabs_lower, rest, true, &self.ranking);
+            return search_entries_cached(
+                &self.tabs,
+                &self.tabs_lower,
+                rest,
+                self.search_paths_for(query),
+                &self.ranking,
+            );
         }
         if let Some(rest) = query.strip_prefix(CODEX_PREFIX) {
             return search_entries_cached(

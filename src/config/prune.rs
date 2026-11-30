@@ -2,7 +2,7 @@
 //!
 //! 存在確認はファイル I/O (ネットワークパスでは数秒固まりうる) なので、
 //! 呼び出し側は `item_paths` で集めたパスを `find_missing` へ別スレッドで
-//! 渡し、結果だけを UI スレッドで `remove_paths` に適用する。
+//! 渡し、結果だけを UI スレッドで設定に反映する。
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -10,13 +10,47 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Config, Item, expand};
+use serde_json::Value;
 
 /// 自動削除する前の `config.json` の退避名 (FR-7.8)。1 世代だけ残す。
 const PRUNED_BACKUP_NAME: &str = "config.pruned.bak";
 
-/// `config_path` を同じフォルダの `config.pruned.bak` へ写す。
-pub fn backup_before_prune(config_path: &Path) -> std::io::Result<()> {
-    std::fs::copy(config_path, config_path.with_file_name(PRUNED_BACKUP_NAME)).map(|_| ())
+pub(crate) struct PrunedConfig {
+    pub(crate) config: Config,
+    pub(crate) removed: Vec<(String, String)>,
+}
+
+pub(crate) fn save_pruned_config(
+    config_path: &Path,
+    before: &Config,
+    missing: &[String],
+) -> std::io::Result<Option<PrunedConfig>> {
+    let _write = super::write_lock::ConfigWriteLock::acquire()?;
+    let original = std::fs::read_to_string(config_path)?;
+    let mut on_disk: Config = serde_json::from_str(&original).map_err(std::io::Error::other)?;
+    if let Ok(shared) = std::fs::read_to_string(config_path.with_file_name("shared.json")) {
+        super::merge_shared_settings_text(&mut on_disk, &shared);
+    }
+    // 設定画面が保存してから再読込の通知を処理するまでの間は、古い設定を保存しない。
+    if &on_disk != before {
+        return Ok(None);
+    }
+    // 設定画面や他のバージョンが保存した、現行の Config 型にないフィールドも残す。
+    let mut document = serde_json::from_str(&original).map_err(std::io::Error::other)?;
+    let removed = prune_document(&mut document, &mut on_disk, missing)?;
+    if removed.is_empty() {
+        return Ok(None);
+    }
+    let text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
+    if std::fs::read_to_string(config_path)? != original {
+        return Ok(None);
+    }
+    std::fs::write(config_path.with_file_name(PRUNED_BACKUP_NAME), original)?;
+    super::write_atomic(config_path, &text)?;
+    Ok(Some(PrunedConfig {
+        config: on_disk,
+        removed,
+    }))
 }
 
 /// 自動削除を知らせる通知の本文。件数と先頭の項目名を出す。
@@ -40,16 +74,23 @@ impl Config {
         collect_paths(&self.items, &self.variables, &mut paths);
         paths
     }
+}
 
-    /// 展開後のパスが `missing` のいずれかと一致する (大文字小文字を
-    /// 区別しない) 項目を階層全体から取り除き、取り除いた項目の
-    /// (名前, パス) を返す。
-    pub fn remove_paths(&mut self, missing: &[String]) -> Vec<(String, String)> {
-        let mut removed = Vec::new();
-        let missing: HashSet<String> = missing.iter().map(|path| path.to_lowercase()).collect();
-        remove_in(&mut self.items, &self.variables, &missing, &mut removed);
-        removed
-    }
+pub(super) fn prune_document(
+    document: &mut Value,
+    config: &mut Config,
+    missing: &[String],
+) -> std::io::Result<Vec<(String, String)>> {
+    let Some(items) = document.get_mut("items").and_then(Value::as_array_mut) else {
+        return Ok(Vec::new());
+    };
+    // 大文字小文字を区別するディレクトリもあるため、確認時の表記で照合する。
+    let missing: HashSet<&str> = missing.iter().map(String::as_str).collect();
+    let mut removed = Vec::new();
+    remove_in(items, &config.variables, &missing, &mut removed);
+    config.items =
+        serde_json::from_value(Value::Array(items.clone())).map_err(std::io::Error::other)?;
+    Ok(removed)
 }
 
 fn collect_paths(items: &[Item], vars: &BTreeMap<String, String>, out: &mut Vec<String>) {
@@ -67,27 +108,29 @@ fn collect_paths(items: &[Item], vars: &BTreeMap<String, String>, out: &mut Vec<
 }
 
 fn remove_in(
-    items: &mut Vec<Item>,
+    items: &mut Vec<Value>,
     vars: &BTreeMap<String, String>,
-    missing: &HashSet<String>,
+    missing: &HashSet<&str>,
     removed: &mut Vec<(String, String)>,
 ) {
-    items.retain(|item| match item {
-        Item::Folder { name, path, .. } | Item::File { name, path, .. } => {
-            let Some(expanded) = expand(path, vars) else {
-                return true;
-            };
-            if missing.contains(&expanded.to_lowercase()) {
-                removed.push((name.clone(), expanded));
-                false
-            } else {
-                true
-            }
+    items.retain(|item| {
+        if matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("folder" | "file")
+        ) && let Some(name) = item.get("name").and_then(Value::as_str)
+            && let Some(path) = item.get("path").and_then(Value::as_str)
+            && let Some(expanded) = expand(path, vars)
+            && missing.contains(expanded.as_str())
+        {
+            removed.push((name.to_string(), expanded));
+            return false;
         }
-        _ => true,
+        true
     });
     for item in items {
-        if let Item::Submenu { items, .. } = item {
+        if item.get("type").and_then(Value::as_str) == Some("submenu")
+            && let Some(items) = item.get_mut("items").and_then(Value::as_array_mut)
+        {
             remove_in(items, vars, missing, removed);
         }
     }
@@ -181,4 +224,67 @@ fn root_of(path: &Path) -> Option<PathBuf> {
     let mut root = PathBuf::from(prefix.as_os_str());
     root.push(Component::RootDir);
     Some(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruning_does_not_overwrite_a_config_saved_after_the_scan_started() {
+        let root = std::env::temp_dir().join(format!(
+            "waypoint-prune-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let before: Config = serde_json::from_str(
+            r#"{"items":[{"type":"folder","name":"Missing","path":"C:\\missing"}]}"#,
+        )
+        .unwrap();
+        let changed = r#"{"items":[{"type":"folder","name":"New favorite","path":"C:\\new"}]}"#;
+        std::fs::write(&path, changed).unwrap();
+
+        let applied = save_pruned_config(&path, &before, &[r"C:\missing".to_string()]).unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(applied.is_none());
+        assert_eq!(on_disk, changed);
+    }
+
+    #[test]
+    fn pruning_preserves_fields_not_understood_by_this_version() {
+        let root =
+            std::env::temp_dir().join(format!("waypoint-prune-unknown-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let original = r#"{
+            "futureRoot": true,
+            "settings": {"futureSetting": 9},
+            "items": [{"type":"submenu","name":"Nested","futureMenu":1,"items":[
+                {"type":"folder","name":"Missing","path":"C:\\missing"},
+                {"type":"folder","name":"Keep","path":"C:\\keep","futureItem":2}
+            ]}]
+        }"#;
+        std::fs::write(&path, original).unwrap();
+        let before: Config = serde_json::from_str(original).unwrap();
+        let applied = save_pruned_config(&path, &before, &[r"C:\missing".to_string()]).unwrap();
+        let result: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let backup = std::fs::read_to_string(root.join(PRUNED_BACKUP_NAME)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(applied.unwrap().config.item_paths(), [r"C:\keep"]);
+        assert_eq!(backup, original);
+        assert_eq!(result["futureRoot"], true);
+        assert_eq!(result["settings"]["futureSetting"], 9);
+        assert_eq!(result["items"][0]["futureMenu"], 1);
+        let children = result["items"][0]["items"].as_array().unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["futureItem"], 2);
+    }
 }

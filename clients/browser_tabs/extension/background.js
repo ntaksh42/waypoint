@@ -15,9 +15,11 @@ function scheduleSnapshot() {
 }
 
 async function sendSnapshot() {
-  if (!port) return;
+  const connection = port;
+  if (!connection) return;
   const tabs = await chrome.tabs.query({});
-  port.postMessage({
+  if (port !== connection) return;
+  connection.postMessage({
     type: "tabs",
     browser,
     tabs: tabs

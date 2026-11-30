@@ -156,6 +156,36 @@ public class BookmarkEditorViewModelTests
     }
 
     [Fact]
+    public void Reconnecting_does_not_enable_edits_until_the_new_snapshot_arrives()
+    {
+        Select("Docs");
+        _connection.Disconnect();
+        _connection.Connect(publishSnapshot: false);
+
+        Assert.True(_vm.IsConnected);
+        Assert.True(_vm.IsReadOnly);
+        Assert.False(_vm.DeleteRowsCommand.CanExecute(null));
+
+        _connection.Publish();
+        Assert.False(_vm.IsReadOnly);
+        Assert.True(_vm.DeleteRowsCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void Undo_from_a_closed_connection_is_not_available_after_reconnecting()
+    {
+        Select("Docs");
+        Run(_vm.DeleteRowsCommand);
+        Assert.True(_vm.UndoCommand.CanExecute(null));
+
+        _connection.Disconnect();
+        _connection.Connect();
+
+        Assert.False(_vm.UndoCommand.CanExecute(null));
+        Assert.Equal("Undo", _vm.UndoLabel);
+    }
+
+    [Fact]
     public void LaunchEdge_is_only_available_while_disconnected_and_reports_a_running_edge()
     {
         Assert.False(_vm.LaunchEdgeCommand.CanExecute(null));
@@ -186,6 +216,17 @@ public class BookmarkEditorViewModelTests
     }
 
     [Fact]
+    public void An_intermediate_snapshot_does_not_stand_in_for_a_finished_bulk_edit()
+    {
+        _connection.PublishAfterWrite = count => count == 1;
+        Select("Docs", "Mail");
+
+        Run(_vm.DeleteRowsCommand);
+
+        Assert.Equal(new[] { "Google", "Google 2" }, Titles());
+    }
+
+    [Fact]
     public void Declining_the_confirmation_deletes_nothing()
     {
         _dialogs.ConfirmAnswer = false;
@@ -206,6 +247,58 @@ public class BookmarkEditorViewModelTests
         Run(_vm.DeleteRowsCommand);
 
         Assert.Equal("Undo (Delete 1)", _vm.UndoLabel);
+    }
+
+    [Fact]
+    public async Task Undoing_a_delete_then_an_edit_restores_the_original_title()
+    {
+        await _vm.CommitEditAsync(_vm.Rows.First(r => r.Title == "Docs"), isTitleColumn: true, "Edited Docs");
+        Select("Edited Docs");
+        Run(_vm.DeleteRowsCommand);
+
+        Run(_vm.UndoCommand);
+        Assert.Contains("Edited Docs", Titles());
+
+        Run(_vm.UndoCommand);
+        Assert.Contains("Docs", Titles());
+        Assert.DoesNotContain("Edited Docs", Titles());
+        Assert.Empty(_dialogs.Warnings);
+    }
+
+    [Fact]
+    public void Undoing_a_delete_then_a_creation_removes_the_recreated_folder()
+    {
+        _dialogs.AskAnswer = "New project folder";
+        Run(_vm.NewFolderCommand);
+        Assert.Equal("New project folder", _vm.SelectedFolder?.Title);
+        Run(_vm.DeleteFolderCommand);
+
+        Run(_vm.UndoCommand);
+        Assert.Contains(_store.ToTree().Flatten(), n => n.Title == "New project folder");
+
+        Run(_vm.UndoCommand);
+        Assert.DoesNotContain(_store.ToTree().Flatten(), n => n.Title == "New project folder");
+        Assert.Empty(_dialogs.Warnings);
+    }
+
+    [Fact]
+    public async Task A_failed_undo_remains_available_for_retry()
+    {
+        _dialogs.AskAnswer = "New project folder";
+        Run(_vm.NewFolderCommand);
+        var folderId = _vm.SelectedFolder!.Id!;
+        var external = _store.AddBookmark(folderId, "External", "https://example.com/");
+        _connection.Publish();
+
+        Run(_vm.UndoCommand);
+        Assert.Single(_dialogs.Warnings);
+        Assert.True(_vm.UndoCommand.CanExecute(null));
+
+        await _store.RemoveAsync(external, recursive: false);
+        _connection.Publish();
+        Run(_vm.UndoCommand);
+        Assert.Null(_store.ToTree().Find(folderId));
+        Assert.False(_vm.UndoCommand.CanExecute(null));
     }
 
     [Fact]
@@ -448,8 +541,8 @@ public class BookmarkEditorViewModelTests
         public event Action<bool>? ConnectionChanged { add => _inner.ConnectionChanged += value; remove => _inner.ConnectionChanged -= value; }
         public event Action<BookmarkSnapshot>? SnapshotReceived { add => _inner.SnapshotReceived += value; remove => _inner.SnapshotReceived -= value; }
 
-        public Task RequestSnapshotAsync() => _inner.RequestSnapshotAsync();
-        public Task WhenNextSnapshot() => _inner.WhenNextSnapshot();
+        public Task<BookmarkSnapshot> RequestSnapshotAsync(CancellationToken ct = default) => _inner.RequestSnapshotAsync(ct);
+        public IBookmarkGateway OpenEditGateway() => _gateway;
         public Task UpdateAsync(string id, string title, string? url) => _gateway.UpdateAsync(id, title, url);
         public Task MoveAsync(string id, string parentId, int? index) => _gateway.MoveAsync(id, parentId, index);
         public Task RemoveAsync(string id, bool recursive) => _gateway.RemoveAsync(id, recursive);

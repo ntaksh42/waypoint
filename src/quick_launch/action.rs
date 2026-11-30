@@ -29,6 +29,8 @@ pub enum Action {
     OpenFolder(OpenMode),
     /// 既に開いているウィンドウにフォーカスを移す。
     FocusWindow(isize),
+    /// 別名を付けたウィンドウへ、HWND と識別子が一致するときだけ切り替える。
+    FocusAliasedWindow(crate::window_instance::WindowInstance),
     /// Chrome / Edge の拡張へ、現在開いているタブの前面化を依頼する。
     FocusBrowserTab(crate::browser_tabs::TabTarget),
     /// 既定のブラウザで URL を開く。
@@ -98,5 +100,19 @@ pub enum Action {
     /// 開く対象は `path` (`ms-settings:` URI か `<実行ファイル> <引数>`)。
     OpenWindowsSetting,
     /// 選択したプロセスを確認なしで即時終了する (`k ` プレフィックス、FR-9.15.2)。
-    KillProcess(u32),
+    KillProcess(crate::process::ProcessIdentity),
+}
+
+impl Action {
+    pub(crate) fn window_handle(&self) -> Option<isize> {
+        match self {
+            Self::FocusWindow(hwnd) => Some(*hwnd),
+            Self::FocusAliasedWindow(instance) => Some(instance.hwnd),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_stale_window_alias(&self) -> bool {
+        matches!(self, Self::FocusAliasedWindow(instance) if !instance.is_current())
+    }
 }

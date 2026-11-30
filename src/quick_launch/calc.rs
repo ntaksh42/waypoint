@@ -42,10 +42,11 @@ pub fn evaluate(input: &str) -> Option<String> {
 
 /// 2 進小数の誤差 (`0.1+0.2`) を出さないよう有効 15 桁へ丸めて文字列にする。
 fn format_value(value: f64) -> Option<String> {
-    if !value.is_finite() {
-        return None;
-    }
     let rounded: f64 = format!("{value:.14e}").parse().ok()?;
+    if !rounded.is_finite() {
+        // 最大値付近では丸めが表現範囲を超えるので、元の値を指数表記で返す。
+        return Some(format!("{value:e}"));
+    }
     // -0 は 0 と出す
     Some(if rounded == 0.0 {
         "0".to_string()
@@ -83,7 +84,7 @@ impl Parser<'_> {
                 value - right
             };
         }
-        Some(value)
+        value.is_finite().then_some(value)
     }
 
     fn product(&mut self) -> Option<f64> {
@@ -100,7 +101,7 @@ impl Parser<'_> {
                 _ => value % right,
             };
         }
-        Some(value)
+        value.is_finite().then_some(value)
     }
 
     /// 単項の符号は `^` より弱い (`-2^2` は -4)。
@@ -119,7 +120,8 @@ impl Parser<'_> {
             return Some(base);
         }
         self.operators += 1;
-        Some(base.powf(self.signed()?))
+        let value = base.powf(self.signed()?);
+        value.is_finite().then_some(value)
     }
 
     fn primary(&mut self) -> Option<f64> {
@@ -175,9 +177,24 @@ mod tests {
 
     #[test]
     fn ignores_results_that_cannot_be_computed() {
-        for input in ["1/0", "5%0", "10^1000", "(0-8)^0.5"] {
+        for input in [
+            "1/0",
+            "5%0",
+            "10^1000",
+            "(0-8)^0.5",
+            "((0-8)^0.5)^0",
+            "1/(10^1000)",
+            "1/(10^308*10)",
+            "(10^308+10^308)^0",
+        ] {
             assert_eq!(evaluate(input), None, "{input}");
         }
         assert_eq!(evaluate(&"(".repeat(10_000)), None);
+    }
+
+    #[test]
+    fn rounding_a_finite_result_at_the_limit_does_not_show_infinity() {
+        let result = evaluate("1.7976931348623157*10^308").unwrap();
+        assert_eq!(result.parse::<f64>().unwrap(), f64::MAX);
     }
 }

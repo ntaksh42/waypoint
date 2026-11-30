@@ -6,24 +6,25 @@ namespace Waypoint.Bookmarks.Tests.Fakes;
 /// <summary>書き込みのたびに最新のスナップショットを即座に配る、Edge の代役。</summary>
 internal sealed class FakeConnection : IBookmarkConnection
 {
-    private readonly List<TaskCompletionSource> _waiters = new();
-
     public FakeConnection(FakeBookmarkGateway store) => Store = store;
 
     public FakeBookmarkGateway Store { get; }
     public bool IsConnected { get; private set; }
     public BookmarkSnapshot? LatestSnapshot { get; private set; }
     public int CommandCount { get; private set; }
+    public Func<int, bool>? PublishAfterWrite { get; set; }
 
     public event Action<bool>? ConnectionChanged;
     public event Action<BookmarkSnapshot>? SnapshotReceived;
 
+    public IBookmarkGateway OpenEditGateway() => this;
+
     /// <summary>Edge がつながり、最初のスナップショットが届いた状態にする。</summary>
-    public void Connect()
+    public void Connect(bool publishSnapshot = true)
     {
         IsConnected = true;
         ConnectionChanged?.Invoke(true);
-        Publish();
+        if (publishSnapshot) Publish();
     }
 
     public void Disconnect()
@@ -35,23 +36,13 @@ internal sealed class FakeConnection : IBookmarkConnection
     public void Publish()
     {
         LatestSnapshot = Store.ToSnapshot();
-        var done = _waiters.ToList();
-        _waiters.Clear();
-        foreach (var w in done) w.TrySetResult();
         SnapshotReceived?.Invoke(LatestSnapshot);
     }
 
-    public Task RequestSnapshotAsync()
+    public Task<BookmarkSnapshot> RequestSnapshotAsync(CancellationToken ct = default)
     {
         Publish();
-        return Task.CompletedTask;
-    }
-
-    public Task WhenNextSnapshot()
-    {
-        var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _waiters.Add(waiter);
-        return waiter.Task;
+        return Task.FromResult(LatestSnapshot!);
     }
 
     public async Task UpdateAsync(string id, string title, string? url) => await Write(() => Store.UpdateAsync(id, title, url));
@@ -72,6 +63,6 @@ internal sealed class FakeConnection : IBookmarkConnection
         if (!IsConnected) throw new InvalidOperationException("Edge に接続していません");
         await action();
         CommandCount++;
-        Publish();
+        if (PublishAfterWrite?.Invoke(CommandCount) ?? true) Publish();
     }
 }

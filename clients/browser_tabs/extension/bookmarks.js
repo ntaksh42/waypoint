@@ -22,7 +22,8 @@
       setTimeout(connect, RETRY_MS);
       return;
     }
-    port.onMessage.addListener(onMessage);
+    const connection = port;
+    connection.onMessage.addListener(message => onMessage(connection, message));
     port.onDisconnect.addListener(() => {
       port = undefined;
       setTimeout(connect, RETRY_MS);
@@ -36,10 +37,11 @@
     return out;
   }
 
-  async function sendSnapshot() {
-    if (!port) return;
+  async function sendSnapshot(connection = port, reqId) {
+    if (!connection) return;
     const [root] = await chrome.bookmarks.getTree();
-    port.postMessage({ type: "snapshot", tree: root.children.map(slim) });
+    if (port !== connection) return;
+    connection.postMessage({ type: "snapshot", reqId, correlatesSnapshots: true, tree: root.children.map(slim) });
   }
 
   function scheduleSnapshot() {
@@ -78,22 +80,25 @@
     }
   }
 
-  async function onMessage(message) {
+  async function onMessage(connection, message) {
+    if (port !== connection) return;
     if (message.type === "requestSnapshot") {
-      await sendSnapshot();
+      await sendSnapshot(connection, message.reqId);
       return;
     }
     if (message.type !== "command") return;
     try {
       const data = await run(message.op, message.args || {});
-      port?.postMessage({ type: "result", reqId: message.reqId, ok: true, ...data });
+      if (port === connection) connection.postMessage({ type: "result", reqId: message.reqId, ok: true, ...data });
     } catch (error) {
-      port?.postMessage({
-        type: "result",
-        reqId: message.reqId,
-        ok: false,
-        error: String((error && error.message) || error),
-      });
+      if (port === connection) {
+        connection.postMessage({
+          type: "result",
+          reqId: message.reqId,
+          ok: false,
+          error: String((error && error.message) || error),
+        });
+      }
     }
     scheduleSnapshot();
   }

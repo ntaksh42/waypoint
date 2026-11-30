@@ -4,8 +4,14 @@ namespace Waypoint.Bookmarks.Core.Editing;
 /// <param name="Inverses">実行した順。戻すときは後ろから実行する。</param>
 public sealed record UndoEntry(string Label, IReadOnlyList<Func<Task>> Inverses)
 {
+    private int _remaining = Inverses.Count;
+
     public async Task ApplyAsync()
     {
-        for (var i = Inverses.Count - 1; i >= 0; i--) await Inverses[i]();
+        while (_remaining > 0)
+        {
+            await Inverses[_remaining - 1]();
+            _remaining--;
+        }
     }
 }

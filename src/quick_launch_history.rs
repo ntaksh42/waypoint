@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,17 @@ struct HistoryEntry {
     last_used: u64,
 }
 
+static HISTORY_RECORDER: HistoryRecorder = HistoryRecorder {
+    write: Mutex::new(()),
+    latest: Mutex::new(None),
+};
+
+#[derive(Default)]
+struct HistoryRecorder {
+    write: Mutex<()>,
+    latest: Mutex<Option<Ranking>>,
+}
+
 fn history_path() -> Option<PathBuf> {
     dirs::config_dir().map(|path| path.join("waypoint").join("quick_launch_history.json"))
 }
@@ -32,22 +44,23 @@ fn load() -> History {
     let Some(path) = history_path() else {
         return History::default();
     };
+    load_from(&path)
+}
+
+fn load_from(path: &Path) -> History {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
-fn save(history: &History) -> std::io::Result<()> {
-    let Some(path) = history_path() else {
-        return Ok(());
-    };
+fn save(history: &History, path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     // 人が読む設定ではないので pretty にしない (書き込み量とパース量を減らす)
     let text = serde_json::to_string(history).map_err(std::io::Error::other)?;
-    crate::config::write_atomic(&path, &text)
+    crate::config::write_atomic(path, &text)
 }
 
 /// 最終選択からこの期間を過ぎた項目は履歴から外す。
@@ -90,6 +103,7 @@ pub(crate) fn key_kind(action: &Action) -> Option<&'static str> {
         Action::OpenEditorWorkspace(..) => None,
         Action::OpenClaudeCode(_) | Action::OpenCodex | Action::ResumeAgentSession(..) => None,
         Action::FocusWindow(_)
+        | Action::FocusAliasedWindow(_)
         | Action::FocusBrowserTab(_)
         | Action::ReplaceQuery(_)
         | Action::AzureLiveWorkItemSearch { .. }
@@ -146,13 +160,7 @@ fn split_key(key: &str) -> Option<(&str, &str)> {
 /// 終了した場合は最後の 1 件を落とすが、頻度ランキングの 1 カウントなので
 /// 実害が無い。
 ///
-/// 保存は read-modify-write なので、書き込み中に次の記録が始まると
-/// 片方のカウント +1 が失われ得る。ただし選択のたびに Quick Launch は
-/// 閉じるため、次の記録にはホットキー → 入力 → Enter が要る。書き込みは
-/// 20ms 弱で終わるので現実的には競合しない。競合しても失うのは 1 カウント
-/// だけで、ファイルが壊れることは無い (`write_atomic` が temp → replace で
-/// 差し替えるため、途中状態のファイルは見えない)。ロックを導入するほどの
-/// 実害が無いので、この単純さを採る。
+/// 読み込みから置き換えまでを直列化し、並行した選択でもカウントを失わない。
 pub fn record_async(entry: &Entry) {
     // Entry は呼び出し元スレッドが所有するので、キーだけ取り出して渡す
     let Some(key) = key_for(entry) else {
@@ -164,19 +172,43 @@ pub fn record_async(entry: &Entry) {
 /// キー 1 件ぶんの使用回数と最終選択時刻を更新して保存する。
 /// 呼び出し元スレッドで同期に I/O する。
 fn record_key(key: String) {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
+    if let Some(path) = history_path() {
+        HISTORY_RECORDER.record(key, &path);
+    }
+}
 
-    let mut history = load();
-    let record = history.entries.entry(key).or_insert(HistoryEntry {
-        count: 0,
-        last_used: 0,
-    });
-    record.count += 1;
-    record.last_used = now;
-    prune(&mut history, now);
-    let _ = save(&history);
+impl HistoryRecorder {
+    fn record(&self, key: String, path: &Path) {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        let mut history = load_from(path);
+        let record = history.entries.entry(key).or_insert(HistoryEntry {
+            count: 0,
+            last_used: 0,
+        });
+        record.count += 1;
+        record.last_used = now;
+        prune(&mut history, now);
+        if save(&history, path).is_ok() {
+            let ranking = Ranking::from_history(history);
+            // 変換と古い索引の破棄はロックの外で行い、表示時は Arc を取得するだけ。
+            let old = self
+                .latest
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(ranking);
+            drop(old);
+        }
+    }
+
+    fn latest(&self) -> Option<Ranking> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 /// ベンチ用。`record_async` の同期版 (スレッドを挟まず測るため)。
@@ -199,12 +231,16 @@ pub fn record_blocking(entry: &Entry) {
 /// (1万件規模の候補で実測、空クエリ/プレフィックス検索時に体感差)。
 #[derive(Debug, Clone, Default)]
 pub struct Ranking {
-    entries: HashMap<&'static str, HashMap<String, HistoryEntry>>,
+    entries: Arc<HashMap<&'static str, HashMap<String, HistoryEntry>>>,
 }
 
 impl Ranking {
     pub fn load() -> Self {
-        Self::from_history(load())
+        Self::latest().unwrap_or_else(|| Self::from_history(load()))
+    }
+
+    pub(crate) fn latest() -> Option<Self> {
+        HISTORY_RECORDER.latest()
     }
 
     fn from_history(history: History) -> Self {
@@ -219,7 +255,9 @@ impl Ranking {
                     .insert(path_lower.to_string(), record);
             }
         }
-        Self { entries }
+        Self {
+            entries: Arc::new(entries),
+        }
     }
 
     /// (使用回数の少ない順, 最終選択が古い順) のタプル。
@@ -255,7 +293,7 @@ impl Ranking {
             } else {
                 entry.path.to_lowercase()
             };
-            self.entries
+            Arc::make_mut(&mut self.entries)
                 .entry(kind)
                 .or_default()
                 .insert(path, HistoryEntry { count, last_used });
@@ -265,163 +303,7 @@ impl Ranking {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_and_editor_history_survives_reload() {
-        for action in [Action::OpenInTerminal, Action::OpenInEditor("code".into())] {
-            let entry = Entry {
-                name: "Project".into(),
-                path: r"E:\Project".into(),
-                breadcrumb: String::new(),
-                action,
-                branch: None,
-                azure: None,
-            };
-            let history = History {
-                entries: HashMap::from([(
-                    key_for(&entry).unwrap(),
-                    HistoryEntry {
-                        count: 3,
-                        last_used: 42,
-                    },
-                )]),
-            };
-            let text = serde_json::to_string(&history).unwrap();
-            let ranking = Ranking::from_history(serde_json::from_str(&text).unwrap());
-            assert_eq!(
-                ranking.rank_lower(&entry, r"e:\project"),
-                (u64::MAX - 3, u64::MAX - 42)
-            );
-        }
-    }
-
-    #[test]
-    fn url_history_keeps_distinct_case_sensitive_targets() {
-        let entry = |path: &str| Entry {
-            name: "Page".into(),
-            path: path.into(),
-            breadcrumb: String::new(),
-            action: Action::OpenUrl(path.into()),
-            branch: None,
-            azure: None,
-        };
-        let upper = entry("https://example.com/Repo?Key=A");
-        let lower = entry("https://example.com/repo?Key=a");
-        let history = History {
-            entries: HashMap::from([
-                (
-                    key_for(&upper).unwrap(),
-                    HistoryEntry {
-                        count: 9,
-                        last_used: 42,
-                    },
-                ),
-                (
-                    key_for(&lower).unwrap(),
-                    HistoryEntry {
-                        count: 2,
-                        last_used: 41,
-                    },
-                ),
-            ]),
-        };
-        let ranking = Ranking::from_history(history);
-        assert_eq!(
-            ranking.rank_lower(&upper, &upper.path.to_lowercase()),
-            (u64::MAX - 9, u64::MAX - 42)
-        );
-        assert_eq!(
-            ranking.rank_lower(&lower, &lower.path.to_lowercase()),
-            (u64::MAX - 2, u64::MAX - 41)
-        );
-    }
-
-    fn history_of(count: usize, now: u64) -> History {
-        History {
-            entries: (0..count)
-                .map(|i| {
-                    (
-                        format!("folder|e:/projects/group{}/project-{i}", i % 40),
-                        HistoryEntry {
-                            count: 1 + (i % 7) as u64,
-                            last_used: now - (i as u64) * 3600,
-                        },
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn prune_drops_stale_entries_and_caps_the_count_oldest_first() {
-        let now = 2 * MAX_AGE_SECS;
-        let mut history = history_of(MAX_ENTRIES + 10, now);
-        history.entries.insert(
-            "folder|stale".into(),
-            HistoryEntry {
-                count: 99,
-                last_used: now - MAX_AGE_SECS - 1,
-            },
-        );
-        prune(&mut history, now);
-        assert!(!history.entries.contains_key("folder|stale"));
-        assert_eq!(history.entries.len(), MAX_ENTRIES);
-        // history_of は i が大きいほど古い。最も新しい項目は残り、最も古い項目が落ちる
-        assert!(
-            history
-                .entries
-                .contains_key("folder|e:/projects/group0/project-0")
-        );
-        let oldest = MAX_ENTRIES + 9;
-        let key = format!("folder|e:/projects/group{}/project-{oldest}", oldest % 40);
-        assert!(!history.entries.contains_key(&key));
-    }
-
-    #[test]
-    fn prune_keeps_a_small_recent_history_untouched() {
-        let now = 1_800_000_000;
-        let mut history = history_of(50, now);
-        prune(&mut history, now);
-        assert_eq!(history.entries.len(), 50);
-    }
-
-    /// load / save のコストが件数にどう伸びるか。実ファイルには触れない。
-    #[test]
-    #[ignore = "手動計測用"]
-    fn bench_history_scaling() {
-        use std::time::Instant;
-        for count in [1_000usize, 10_000] {
-            let history = history_of(count, 1_800_000_000);
-            let pretty = serde_json::to_string_pretty(&history).unwrap();
-            let compact = serde_json::to_string(&history).unwrap();
-            let time = |body: &dyn Fn()| {
-                body();
-                let start = Instant::now();
-                for _ in 0..50 {
-                    body();
-                }
-                start.elapsed().as_secs_f64() * 1000.0 / 50.0
-            };
-            let parse = time(&|| {
-                std::hint::black_box(serde_json::from_str::<History>(&pretty).unwrap());
-            });
-            let ser_pretty = time(&|| {
-                std::hint::black_box(serde_json::to_string_pretty(&history).unwrap());
-            });
-            let ser_compact = time(&|| {
-                std::hint::black_box(serde_json::to_string(&history).unwrap());
-            });
-            println!(
-                "{count:>6} 件: pretty {} B / compact {} B, parse {parse:.3} ms, \
-                 to_string_pretty {ser_pretty:.3} ms, to_string {ser_compact:.3} ms",
-                pretty.len(),
-                compact.len()
-            );
-        }
-    }
-}
+mod tests;
 
 /// `load()` (JSON 経由) が返す kind は `key_kind` と同じ固定文字列のはずだが、
 /// 版違いの永続化ファイルで不明な kind が混じっても `&'static str` の
@@ -450,7 +332,9 @@ pub mod bench_parts {
     /// 読み込んだ内容をそのまま保存し直す (更新は挟まない)。
     pub fn save_roundtrip() -> usize {
         let history = load();
-        let _ = save(&history);
+        if let Some(path) = history_path() {
+            let _ = save(&history, &path);
+        }
         history.entries.len()
     }
 }

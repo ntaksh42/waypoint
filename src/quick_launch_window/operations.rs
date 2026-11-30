@@ -58,7 +58,7 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
                 FAVORITE,
             ]);
         }
-        Action::FocusWindow(_) => {
+        Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => {
             items.push((Operation::CloseWindow, "Close window", "Ctrl+W"));
         }
         Action::FocusBrowserTab(_) | Action::OpenUrl(_) => {

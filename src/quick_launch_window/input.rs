@@ -202,19 +202,11 @@ fn queue(replacement: Option<Action>) {
     let selected = STATE.with(|state| {
         let mut state = state.borrow_mut();
         let mut entry = selected.and_then(|row| entry_at_row(&state, row))?;
+        let use_folder_modifiers = replacement.is_none();
         if let Some(action) = replacement {
             entry.action = action;
         }
-        if matches!(entry.action, Action::FocusWindow(_))
-            && !state.index.aliases.live.is_empty()
-            && state.previous_query.as_ref().is_some_and(|query| {
-                state
-                    .index
-                    .aliases
-                    .live
-                    .window_selection_is_stale(&entry, query)
-            })
-        {
+        if entry.action.is_stale_window_alias() {
             state.index.prune_live_aliases();
             state.previous_query = None;
             return Some(Selected::Refresh);
@@ -233,7 +225,7 @@ fn queue(replacement: Option<Action>) {
         if let Action::AzureLivePipelineSearch { filter, query } = &entry.action {
             return Some(Selected::LivePipelineSearch(*filter, query.clone()));
         }
-        if let Action::OpenFolder(mode) = &mut entry.action {
+        if use_folder_modifiers && let Action::OpenFolder(mode) = &mut entry.action {
             let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             let control = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             if shift {
@@ -242,10 +234,10 @@ fn queue(replacement: Option<Action>) {
                 *mode = OpenMode::Reuse;
             }
         }
-        let focus_target = match &entry.action {
-            Action::FocusWindow(hwnd) => Some(HWND(*hwnd as *mut _)),
-            _ => None,
-        };
+        let focus_target = entry
+            .action
+            .window_handle()
+            .map(|hwnd| HWND(hwnd as *mut _));
         state.pending = Some(entry);
         Some(Selected::Execute(state.window, state.owner, focus_target))
     });
@@ -362,17 +354,7 @@ pub(super) fn copy_selected_path() {
         queue_selected();
         return;
     }
-    if entry.path.is_empty() || crate::clipboard::set_text(&entry.path).is_err() {
-        return;
-    }
-    STATE.with(|state| {
-        let (window, dpi) = {
-            let mut state = state.borrow_mut();
-            state.copy_feedback = true;
-            (state.window, state.dpi)
-        };
-        invalidate_search_bar(window, dpi);
-    });
+    copy_with_feedback(&entry.path);
 }
 
 /// `Ctrl+Shift+C`: PR 候補の source branch をクリップボードへコピーする。
@@ -382,10 +364,16 @@ pub(super) fn copy_selected_branch() {
     let Some(entry) = selected_entry() else {
         return;
     };
-    let Some(branch) = entry.branch.filter(|branch| !branch.is_empty()) else {
+    if let Some(branch) = entry.branch {
+        copy_with_feedback(&branch);
+    }
+}
+
+fn copy_with_feedback(text: &str) {
+    let Some(window) = STATE.with(|state| state.borrow().window) else {
         return;
     };
-    if crate::clipboard::set_text(&branch).is_err() {
+    if text.is_empty() || crate::clipboard::set_text(window, text).is_err() {
         return;
     }
     STATE.with(|state| {
@@ -427,9 +415,13 @@ pub(super) fn close_selected_window() {
     let Some(entry) = STATE.with(|state| entry_at_row(&state.borrow(), row)) else {
         return;
     };
-    let Action::FocusWindow(hwnd) = entry.action else {
+    let Some(hwnd) = entry.action.window_handle() else {
         return;
     };
+    if entry.action.is_stale_window_alias() {
+        STATE.with(super::search::update_results);
+        return;
+    }
     unsafe {
         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }

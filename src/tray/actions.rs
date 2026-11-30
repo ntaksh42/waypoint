@@ -36,16 +36,18 @@ pub(crate) fn add_entry_to_favorites(entry: quick_launch::Entry) {
     let dynamic = with_state(|s| {
         let mut state = s.borrow_mut();
         let state = state.as_mut()?;
-        if !state.config.add_item_if_new(item) {
-            return None;
-        }
-        if let Err(e) = crate::config::save(&state.config) {
-            crate::panic_log::record(&format!("failed to save added favorite: {e}"));
-            // メモリにだけ残すと、再登録が「登録済み」扱いになり保存を再試行できない。
-            // `add_item_if_new` は末尾へ足すので、それを取り消す
-            state.config.items.pop();
-            return None;
-        }
+        let saved = crate::config::config_path()
+            .ok_or_else(|| std::io::Error::other("APPDATA is not available"))
+            .and_then(|path| crate::config::save_favorite(&path, item));
+        let config = match saved {
+            Ok(config) => config?,
+            Err(e) => {
+                crate::panic_log::record(&format!("failed to save added favorite: {e}"));
+                return None;
+            }
+        };
+        state.config.items = config.items;
+        state.config.variables = config.variables;
         Some(state.dynamic.clone())
     });
     if let Some(dynamic) = dynamic {

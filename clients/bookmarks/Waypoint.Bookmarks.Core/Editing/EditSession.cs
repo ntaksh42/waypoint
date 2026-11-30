@@ -12,10 +12,12 @@ public sealed class EditSession
     private readonly Dictionary<string, List<string>> _childIds = new();
     private readonly Dictionary<string, string> _parentOf = new();
     private readonly List<Func<Task>> _inverses = new();
+    private readonly Dictionary<string, string> _restoredIds;
 
-    public EditSession(IBookmarkGateway gateway, BookmarkTree tree)
+    public EditSession(IBookmarkGateway gateway, BookmarkTree tree, Dictionary<string, string>? restoredIds = null)
     {
         _gateway = gateway;
+        _restoredIds = restoredIds ?? new();
         _childIds[BookmarkIds.Root] = tree.Roots.Select(r => r.Id).ToList();
         foreach (var n in tree.Flatten())
         {
@@ -41,7 +43,7 @@ public sealed class EditSession
         var oldTitle = node.Title;
         var oldUrl = node.Url;
         await _gateway.UpdateAsync(id, title, newUrl);
-        _inverses.Add(() => _gateway.UpdateAsync(id, oldTitle, oldUrl));
+        _inverses.Add(() => _gateway.UpdateAsync(ResolveId(id), oldTitle, oldUrl));
     }
 
     /// <param name="index">移動前の並びでの挿入位置 (<see cref="IBookmarkGateway.MoveAsync"/> と同じ)。null なら末尾。</param>
@@ -71,7 +73,7 @@ public sealed class EditSession
 
         // 同じフォルダ内で元の位置へ戻すとき、挿入位置は移動前の並びで数えるため、後ろへ戻す場合だけ 1 足す
         var back = oldParent == parentId && oldIndex >= position ? oldIndex + 1 : oldIndex;
-        _inverses.Add(() => _gateway.MoveAsync(id, oldParent, back));
+        _inverses.Add(() => _gateway.MoveAsync(ResolveId(id), ResolveId(oldParent), back));
     }
 
     /// <summary>節点を削除する。フォルダは中身ごと消える。元に戻すときは、同じ位置に新しい ID で作り直す。</summary>
@@ -87,12 +89,24 @@ public sealed class EditSession
             _childIds.Remove(gone.Id);
             _parentOf.Remove(gone.Id);
         }
-        _inverses.Add(() => RecreateAsync(node, parent, index));
+        _inverses.Add(() => RecreateAsync(node, ResolveId(parent), index));
+    }
+
+    // 削除を元に戻すと Edge が新しい ID を振る。過去の操作も現在の ID を使って元に戻す。
+    private string ResolveId(string id)
+    {
+        while (_restoredIds.TryGetValue(id, out var restored)) id = restored;
+        return id;
     }
 
     private async Task RecreateAsync(BookmarkNode node, string parentId, int index)
     {
-        var id = await _gateway.CreateAsync(parentId, node.Title, node.Url, index);
+        // 子の作成で失敗した後に再試行しても、作成済みの項目は重複させない。
+        if (!_restoredIds.TryGetValue(node.Id, out var id))
+        {
+            id = await _gateway.CreateAsync(parentId, node.Title, node.Url, index);
+            _restoredIds[node.Id] = id;
+        }
         for (var i = 0; i < node.Children.Count; i++) await RecreateAsync(node.Children[i], id, i);
     }
 
@@ -103,7 +117,7 @@ public sealed class EditSession
         _childIds[parentId].Add(id);
         _childIds[id] = new List<string>();
         _parentOf[id] = parentId;
-        _inverses.Add(() => _gateway.RemoveAsync(id, recursive: true));
+        _inverses.Add(() => _gateway.RemoveAsync(ResolveId(id), recursive: false));
         return id;
     }
 }

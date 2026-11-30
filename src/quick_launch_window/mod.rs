@@ -97,6 +97,9 @@ pub fn show(owner: HWND, origin: Option<HWND>) -> Result<()> {
     });
     let (window, edit) = STATE.with(|state| {
         let mut state = state.borrow_mut();
+        if let Some(ranking) = crate::quick_launch_history::Ranking::latest() {
+            state.index.ranking = ranking;
+        }
         state.owner = Some(owner);
         state.origin = origin;
         // `k ` の一覧は表示ごとに取り直す (State::process_snapshot)

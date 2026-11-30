@@ -158,7 +158,11 @@ fn window_alias_follows_the_same_window_and_expires_on_close() {
     index.windows[1].name = "Renamed window".into();
     let found = index.apply_aliases("windowprobe", vec![index.windows[1].clone()], 24);
     assert_eq!(names(&found), ["Renamed window"]);
-    assert_eq!(found[0].action, entry.action);
+    assert_eq!(
+        found[0].action.window_handle(),
+        entry.action.window_handle()
+    );
+    assert!(!found[0].action.is_stale_window_alias());
 
     drop(window);
     assert!(
@@ -166,12 +170,7 @@ fn window_alias_follows_the_same_window_and_expires_on_close() {
             .apply_aliases("windowprobe", Vec::new(), 24)
             .is_empty()
     );
-    assert!(
-        index
-            .aliases
-            .live
-            .window_selection_is_stale(&entry, "windowprobe")
-    );
+    assert!(found[0].action.is_stale_window_alias());
     index.prune_live_aliases();
     assert!(index.aliases.is_empty());
     assert_eq!(index.windows.len(), 1, "閉じた対象が通常検索に残らない");

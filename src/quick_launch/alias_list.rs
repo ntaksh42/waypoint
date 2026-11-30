@@ -1,6 +1,6 @@
 //! `al ` で出す別名の一覧 (FR-9.30.1)。
 
-use super::{Action, Entry, Index};
+use super::{Entry, Index};
 
 /// 別名の一覧の 1 件。表示用の行と、別名を付けた候補そのものを対で持つ。
 ///
@@ -34,12 +34,9 @@ impl Index {
             targets.push((names, target));
         }
         for (key, names) in self.aliases.live.iter() {
-            let Some(mut target) = self.live_alias_entry(key).cloned() else {
+            let Some(target) = self.actionable_live_alias_entry(key) else {
                 continue;
             };
-            if let Action::FocusBrowserTab(tab) = &mut target.action {
-                tab.focus_only = true;
-            }
             targets.push((names.to_vec(), target));
         }
         let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
@@ -72,6 +69,7 @@ impl Index {
 mod tests {
     use super::*;
     use crate::config::OpenMode;
+    use crate::quick_launch::Action;
 
     fn folder(name: &str, path: &str) -> Entry {
         Entry {

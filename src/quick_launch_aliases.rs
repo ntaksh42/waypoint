@@ -11,7 +11,7 @@ mod live;
 
 pub(crate) use live::{LiveAliasTarget, LiveKey};
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -101,16 +101,31 @@ impl Aliases {
     }
 
     /// 同期で保存する。別名を確定したときだけ呼ばれ、表示経路には載らない。
-    pub fn save(&mut self) -> std::io::Result<()> {
-        let Some(path) = aliases_path() else {
-            return Ok(());
-        };
+    pub(crate) fn set_and_save(
+        &mut self,
+        entry: &Entry,
+        aliases: Vec<String>,
+    ) -> std::io::Result<()> {
+        let path =
+            aliases_path().ok_or_else(|| std::io::Error::other("APPDATA is not available"))?;
+        self.set_and_save_to(entry, aliases, &path)
+    }
+
+    fn set_and_save_to(
+        &mut self,
+        entry: &Entry,
+        aliases: Vec<String>,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        let mut updated = self.clone();
+        updated.set(entry, aliases);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::config::write_atomic(&path, &text)?;
-        self.revision = REVISION.fetch_add(1, Ordering::SeqCst) + 1;
+        let text = serde_json::to_string_pretty(&updated).map_err(std::io::Error::other)?;
+        crate::config::write_atomic(path, &text)?;
+        updated.revision = REVISION.fetch_add(1, Ordering::SeqCst) + 1;
+        *self = updated;
         Ok(())
     }
 
@@ -283,5 +298,21 @@ mod tests {
         assert_eq!(entry.action, Action::OpenFolder(OpenMode::Reuse));
         assert_eq!(entry.path, r"E:\waypoint");
         assert_eq!(entry.breadcrumb, "Dev");
+    }
+
+    #[test]
+    fn a_failed_save_does_not_apply_an_alias_edit() {
+        let mut aliases = Aliases::default();
+        let entry = folder(r"E:\waypoint");
+        aliases.set(&entry, vec!["original".into()]);
+        // 実行ファイルを親ディレクトリにはできないので、書き込みは必ず失敗する。
+        let path = std::env::current_exe().unwrap().join("aliases.json");
+
+        assert!(
+            aliases
+                .set_and_save_to(&entry, vec!["edited".into()], &path)
+                .is_err()
+        );
+        assert_eq!(aliases.aliases_of(&entry), ["original"]);
     }
 }

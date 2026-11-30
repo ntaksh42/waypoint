@@ -64,6 +64,9 @@ pub(crate) fn scan_async(hwnd: HWND) {
 /// Quick Launch の候補を組み直す。
 pub(crate) fn apply_missing(hwnd: HWND) {
     let missing = std::mem::take(&mut *RESULT.lock().unwrap_or_else(|e| e.into_inner()));
+    if missing.is_empty() {
+        return;
+    }
     let message = with_state(|s| {
         let mut state = s.borrow_mut();
         let state = state.as_mut()?;
@@ -71,29 +74,24 @@ pub(crate) fn apply_missing(hwnd: HWND) {
         if !state.config.settings.prune_missing_items {
             return None;
         }
-        let mut pruned = state.config.clone();
-        let removed = pruned.remove_paths(&missing);
-        if removed.is_empty() {
-            return None;
-        }
-        // 退避できないまま消すと戻せないので、失敗したら削除しない
-        let backed_up = crate::config::config_path()
+        let saved = crate::config::config_path()
             .ok_or_else(|| std::io::Error::other("APPDATA is not available"))
-            .and_then(|path| crate::config::backup_before_prune(&path));
-        if let Err(e) = backed_up {
-            crate::panic_log::record(&format!("failed to back up before removing items: {e}"));
-            return None;
-        }
-        if let Err(e) = crate::config::save(&pruned) {
-            crate::panic_log::record(&format!("failed to save after removing missing items: {e}"));
-            return None;
-        }
-        state.config = pruned;
-        for (name, path) in &removed {
+            .and_then(|path| crate::config::save_pruned_config(&path, &state.config, &missing));
+        let pruned = match saved {
+            Ok(pruned) => pruned?,
+            Err(e) => {
+                crate::panic_log::record(&format!(
+                    "failed to save after removing missing items: {e}"
+                ));
+                return None;
+            }
+        };
+        state.config = pruned.config;
+        for (name, path) in &pruned.removed {
             crate::panic_log::record(&format!("removed missing item \"{name}\": {path}"));
         }
         quick_launch_window::configure_config_items(&state.config, &state.dynamic);
-        crate::config::pruned_message(&removed)
+        crate::config::pruned_message(&pruned.removed)
     });
     if let Some(message) = message {
         super::notifications::show_pruned_items(hwnd, &message);

@@ -5,11 +5,13 @@
 
 mod defaults;
 mod expand;
+mod favorite;
 mod item;
 mod prune;
 mod search_ranking;
 #[cfg(test)]
 mod tests;
+mod write_lock;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,8 +21,10 @@ use serde::{Deserialize, Serialize};
 use defaults::default_config;
 pub use defaults::my_special_folders_item;
 pub use expand::expand;
+pub(crate) use favorite::save_favorite;
 pub use item::{Item, OpenMode};
-pub use prune::{backup_before_prune, find_missing, pruned_message};
+pub(crate) use prune::save_pruned_config;
+pub use prune::{find_missing, pruned_message};
 pub use search_ranking::{SearchRanking, SearchSource};
 
 /// 検索画面を出すモニター (FR-9.12.1)。モニター内の位置は常に中央で、
@@ -33,7 +37,7 @@ pub enum MonitorChoice {
     Cursor,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickLaunchSettings {
     #[serde(default = "default_quick_launch_hotkey")]
@@ -167,7 +171,7 @@ pub struct AzureDevOpsProject {
     pub interest_repositories: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     #[serde(default)]
@@ -189,7 +193,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     #[serde(default = "default_version")]
@@ -359,6 +363,7 @@ fn merge_shared_settings_text(cfg: &mut Config, text: &str) {
 /// こちらの失敗は致命的ではないため、`config.json` の保存が成功していれば
 /// エラーにしない (ログにのみ残す)。
 pub fn save(cfg: &Config) -> std::io::Result<()> {
+    let _write = write_lock::ConfigWriteLock::acquire()?;
     let Some(path) = config_path() else {
         return Err(std::io::Error::other("APPDATA を解決できない"));
     };

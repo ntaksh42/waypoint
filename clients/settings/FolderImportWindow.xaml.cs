@@ -10,7 +10,13 @@ public partial class FolderImportWindow : Window
     public JsonObject? ResultItem { get; private set; }
     public List<JsonObject>? ResultChildren { get; private set; }
 
-    public FolderImportWindow() => InitializeComponent();
+    public FolderImportWindow()
+    {
+        InitializeComponent();
+        ClearPreview();
+        RootPath.TextChanged += (_, _) => ClearPreview();
+        Depth.SelectionChanged += (_, _) => ClearPreview();
+    }
 
     public FolderImportWindow(string rootPath) : this()
     {
@@ -29,13 +35,22 @@ public partial class FolderImportWindow : Window
 
     private void Preview_Click(object sender, RoutedEventArgs e)
     {
+        ClearPreview();
         try
         {
             if (!int.TryParse((Depth.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString(), out var depth)) depth = 2;
             _root = FolderImportNode.Scan(RootPath.Text.Trim(), depth);
             PreviewTree.ItemsSource = new[] { _root };
+            ImportButton.IsEnabled = true;
         }
         catch (Exception error) { MessageBox.Show(this, error.Message, "Import", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    private void ClearPreview()
+    {
+        _root = null;
+        PreviewTree.ItemsSource = null;
+        ImportButton.IsEnabled = false;
     }
 
     private void Import_Click(object sender, RoutedEventArgs e)

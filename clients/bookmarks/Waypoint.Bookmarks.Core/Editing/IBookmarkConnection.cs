@@ -23,8 +23,9 @@ public interface IBookmarkConnection : IBookmarkGateway
     /// <summary>スナップショットを受け取った。呼び出しスレッドは不定。</summary>
     public event Action<BookmarkSnapshot>? SnapshotReceived;
 
-    public Task RequestSnapshotAsync();
+    /// <summary>現在の接続だけに書き込める編集用のゲートウェイ。</summary>
+    public IBookmarkGateway OpenEditGateway();
 
-    /// <summary>次のスナップショットが届いたら完了する。書き込みを送る前に呼ぶ。</summary>
-    public Task WhenNextSnapshot();
+    /// <summary>現在の一覧を要求し、その応答が届くまで待つ。</summary>
+    public Task<BookmarkSnapshot> RequestSnapshotAsync(CancellationToken ct = default);
 }

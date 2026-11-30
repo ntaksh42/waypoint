@@ -196,9 +196,10 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
                 let state = state.borrow();
                 (
                     state.owner,
-                    state.pending.as_ref().is_some_and(|entry| {
-                        matches!(entry.action, crate::quick_launch::Action::FocusWindow(_))
-                    }),
+                    state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|entry| entry.action.window_handle().is_some()),
                 )
             });
             // 前面化の途中で隠すと、Windows が元の窓を再アクティブ化する。

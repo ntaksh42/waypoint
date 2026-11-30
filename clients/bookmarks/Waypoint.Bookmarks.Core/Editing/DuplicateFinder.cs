@@ -2,13 +2,14 @@ using Waypoint.Bookmarks.Core.Bookmarks;
 
 namespace Waypoint.Bookmarks.Core.Editing;
 
-/// <summary>同じ URL のお気に入りを見つける。大文字小文字・末尾の「/」の違いは同じ URL とみなす。</summary>
+/// <summary>同じ URL のお気に入りを見つける。ホスト名の大小文字と、クエリやフラグメントを伴わない末尾の「/」を無視する。</summary>
 public static class DuplicateFinder
 {
     public static string KeyOf(string url)
     {
-        try { return new Uri(url.Trim()).AbsoluteUri.TrimEnd('/'); }
-        catch (UriFormatException) { return url.Trim().TrimEnd('/'); }
+        var key = url.Trim();
+        if (Uri.TryCreate(key, UriKind.Absolute, out var parsed)) key = parsed.AbsoluteUri;
+        return key.Contains('?') || key.Contains('#') ? key : key.TrimEnd('/');
     }
 
     /// <summary>URL ごとの件数。URL が空のお気に入りは数えない。</summary>

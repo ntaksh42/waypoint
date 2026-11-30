@@ -45,7 +45,8 @@ pub(in crate::quick_launch_window) struct PathCycle {
 
 /// 最新の列挙要求の ID。古いスレッドは結果を残さず捨てる。
 static LATEST_ID: AtomicU32 = AtomicU32::new(0);
-static REPLY: Mutex<Option<(u32, String, Vec<String>)>> = Mutex::new(None);
+type PathReply = (u32, String, Vec<String>);
+static REPLY: Mutex<Option<PathReply>> = Mutex::new(None);
 
 /// 入力がパスでなくなったら閲覧状態を捨て、巡回中でなくなっていれば巡回だけ捨てる。
 pub(super) fn sync(state: &RefCell<State>, query: &str) {
@@ -148,10 +149,13 @@ pub(super) fn ensure_list(state: &RefCell<State>, query: &str) {
     let dir = dir.to_string();
     std::thread::spawn(move || {
         let names = list_dirs(&dir);
-        if LATEST_ID.load(Ordering::SeqCst) != id {
-            return;
-        }
-        if let Ok(mut slot) = REPLY.lock() {
+        {
+            let Ok(mut slot) = REPLY.lock() else {
+                return;
+            };
+            if LATEST_ID.load(Ordering::SeqCst) != id {
+                return;
+            }
             *slot = Some((id, dir, names));
         }
         unsafe {
@@ -187,12 +191,9 @@ fn list_dirs(dir: &str) -> Vec<String> {
 
 /// 列挙スレッドからの通知。古い要求の応答は捨てる。
 pub(super) fn handle_list_reply(id: u32) {
-    let Some((reply_id, dir, names)) = REPLY.lock().ok().and_then(|mut slot| slot.take()) else {
+    let Some((_, dir, names)) = take_reply(&REPLY, id) else {
         return;
     };
-    if reply_id != id {
-        return;
-    }
     let pending = STATE.with(|state| {
         let mut state = state.borrow_mut();
         if id != state.path_list_reply_id {
@@ -215,6 +216,10 @@ pub(super) fn handle_list_reply(id: u32) {
     } else {
         STATE.with(update_results);
     }
+}
+
+fn take_reply(slot: &Mutex<Option<PathReply>>, id: u32) -> Option<PathReply> {
+    slot.lock().ok()?.take_if(|(reply_id, ..)| *reply_id == id)
 }
 
 /// `Tab` / `Shift+Tab`。常に押下を消費する (他のキー処理へ流さない)。
@@ -332,5 +337,19 @@ fn set_query(edit: HWND, text: &str) {
             Some(WPARAM(cursor)),
             Some(LPARAM(cursor as isize)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_notification_cannot_discard_a_newer_path_listing() {
+        let reply = (2, r"C:\new\".to_string(), vec!["folder".to_string()]);
+        let slot = Mutex::new(Some(reply.clone()));
+
+        assert_eq!(take_reply(&slot, 1), None);
+        assert_eq!(take_reply(&slot, 2), Some(reply));
     }
 }

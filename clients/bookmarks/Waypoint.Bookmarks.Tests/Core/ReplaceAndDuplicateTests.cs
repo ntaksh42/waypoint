@@ -107,6 +107,15 @@ public class DuplicateFinderTests
         Assert.Empty(DuplicateFinder.FindExtras(tree));
     }
 
+    [Theory]
+    [InlineData("https://example.com/?next=/home", "https://example.com/?next=/home/")]
+    [InlineData("https://example.com/#section", "https://example.com/#section/")]
+    public void Slashes_in_a_query_or_fragment_are_not_discarded(string a, string b)
+    {
+        var tree = TreeOf(("first", a), ("second", b));
+        Assert.Empty(DuplicateFinder.FindExtras(tree));
+    }
+
     [Fact]
     public void FindExtras_returns_second_and_later_occurrences_only()
     {

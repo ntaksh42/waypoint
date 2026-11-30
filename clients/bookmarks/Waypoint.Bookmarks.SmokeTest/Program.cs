@@ -31,24 +31,26 @@ try
     }
 
     BookmarkTree Tree() => bridge.LatestSnapshot!.Tree;
+    async Task<BookmarkTree> Refresh()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        return (await bridge.RequestSnapshotAsync(timeout.Token)).Tree;
+    }
 
     // 操作して、Edge が最新のスナップショットを返すまで待つ
     async Task<BookmarkTree> Run(Func<EditSession, Task> body, List<UndoEntry>? undo = null, string label = "")
     {
-        var next = bridge.WhenNextSnapshot();
         var before = bridge.CommandCount;
         var session = new EditSession(bridge, Tree());
         await body(session);
         if (undo is not null && session.ToUndoEntry(label) is { } entry) undo.Add(entry);
-        if (bridge.CommandCount != before) await next.WaitAsync(TimeSpan.FromSeconds(10));
-        return Tree();
+        return bridge.CommandCount != before ? await Refresh() : Tree();
     }
     async Task<BookmarkTree> Undo(UndoEntry entry)
     {
-        var next = bridge.WhenNextSnapshot();
         await entry.ApplyAsync();
-        await next.WaitAsync(TimeSpan.FromSeconds(10));
-        return Tree();
+        return await Refresh();
     }
     string Order(BookmarkTree tree, string folderId) => string.Join(",", tree.Find(folderId)!.Children.Select(c => c.Title));
 

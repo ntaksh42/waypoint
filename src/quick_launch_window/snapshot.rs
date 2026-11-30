@@ -70,7 +70,7 @@ pub(super) fn show_alias_results(state: &RefCell<State>, text: &str) {
         let mut state = state.borrow_mut();
         state.index.prune_live_aliases();
         state.everything_active = false;
-        state.previous_query = None;
+        state.previous_query = Some(format!("{}{text}", crate::quick_launch::ALIAS_LIST_PREFIX));
         state.highlight_term = text.to_string();
         state.results = state
             .index

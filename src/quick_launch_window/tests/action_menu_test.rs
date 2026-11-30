@@ -21,8 +21,7 @@ fn type_query(text: &str) {
     unsafe { SetWindowTextW(edit, &HSTRING::from(text)).unwrap() };
 }
 
-#[test]
-fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
+fn make_launcher() -> windows::Win32::Foundation::HWND {
     let owner = unsafe {
         windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
             Default::default(),
@@ -41,6 +40,91 @@ fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
         .unwrap()
     };
     ensure_window(owner).unwrap();
+    owner
+}
+
+fn destroy_launcher(owner: windows::Win32::Foundation::HWND) {
+    let window = STATE.with(|state| state.borrow().window).unwrap();
+    unsafe {
+        DestroyWindow(window).unwrap();
+        DestroyWindow(owner).unwrap();
+    }
+}
+
+#[test]
+fn typing_more_of_a_bookmark_url_keeps_the_result_with_path_search_off() {
+    let owner = make_launcher();
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.index.search_paths = false;
+        state.index.bookmarks = vec![Entry {
+            name: "Guide".into(),
+            breadcrumb: String::new(),
+            path: "https://example.test/yellow".into(),
+            action: Action::OpenUrl("https://example.test/yellow".into()),
+            branch: None,
+            azure: None,
+        }];
+    });
+    type_query("b yell");
+    let first = names();
+    type_query("b yellow");
+    let second = names();
+    destroy_launcher(owner);
+    assert_eq!(first, ["Guide"]);
+    assert_eq!(second, ["Guide"]);
+}
+
+#[test]
+fn results_with_equal_scores_stay_in_index_order_when_typing() {
+    let owner = make_launcher();
+    STATE.with(|state| {
+        state.borrow_mut().index.entries = ["zzqv", "qxqv"]
+            .into_iter()
+            .map(|name| Entry {
+                name: name.into(),
+                breadcrumb: String::new(),
+                path: String::new(),
+                action: Action::OpenFolder(OpenMode::Reuse),
+                branch: None,
+                azure: None,
+            })
+            .collect();
+    });
+    type_query("q");
+    let starting = names();
+    type_query("qv");
+    let refined = names();
+    type_query("");
+    type_query("qv");
+    let direct = names();
+    destroy_launcher(owner);
+    assert_eq!(starting, ["qxqv", "zzqv"]);
+    assert_eq!(direct, ["zzqv", "qxqv"]);
+    assert_eq!(refined, direct);
+}
+
+#[test]
+fn windows_settings_search_keeps_its_dedicated_search_keys() {
+    let owner = make_launcher();
+    STATE.with(|state| state.borrow_mut().index.windows_settings = true);
+    type_query("ws");
+    type_query("ws ");
+    let listed = names();
+    type_query("ws 環境");
+    type_query("ws 環境変数");
+    let filtered = names();
+    destroy_launcher(owner);
+    assert!(listed.iter().any(|name| name == "Display"));
+    assert_eq!(
+        filtered.first().map(String::as_str),
+        Some("Environment Variables")
+    );
+}
+
+#[test]
+fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
+    let owner = make_launcher();
 
     // 計算結果は 1 行目 (FR-9.32)。打ち足しても作り直される
     type_query("1+2");
@@ -57,6 +141,13 @@ fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
     assert!(names().iter().any(|name| name.starts_with("k  ")));
     type_query("??");
     assert!(!names().iter().any(|name| name.starts_with("k  ")));
+
+    // タブが届くまでは、検索語を足しても導入案内が残る (FR-9.17.1)
+    STATE.with(|state| state.borrow_mut().tabs_resend_requested = true);
+    type_query("t ex");
+    assert_eq!(names(), ["No browser tabs received"]);
+    type_query("t example");
+    assert_eq!(names(), ["No browser tabs received"]);
 
     // `al ` の行から F2 を押しても、別名の対象は表示用に足した文字列を含まない
     let folder = Entry {
@@ -105,16 +196,21 @@ fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
     // 一覧から開き方を差し替えて実行すると、その action が常駐部へ渡る
     action_menu::begin();
     type_query("new window");
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_CONTROL,
+    };
+    let mut original_keys = [0; 256];
+    unsafe { GetKeyboardState(&mut original_keys).unwrap() };
+    let mut control_held = original_keys;
+    control_held[VK_CONTROL.0 as usize] |= 0x80;
+    unsafe { SetKeyboardState(&control_held).unwrap() };
     action_menu::run();
+    unsafe { SetKeyboardState(&original_keys).unwrap() };
     let pending = STATE.with(|state| state.borrow_mut().pending.take());
     assert_eq!(
         pending.map(|entry| entry.action),
         Some(Action::OpenFolder(OpenMode::NewWindow))
     );
 
-    let window = STATE.with(|state| state.borrow().window).unwrap();
-    unsafe {
-        DestroyWindow(window).unwrap();
-        DestroyWindow(owner).unwrap();
-    }
+    destroy_launcher(owner);
 }

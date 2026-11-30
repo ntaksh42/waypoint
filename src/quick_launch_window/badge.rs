@@ -49,7 +49,7 @@ pub(super) fn action_tag(action: &Action, badge: Option<&str>, path: &str) -> Ca
     }
     match action {
         Action::OpenFolder(_) => tag("Folder", FOLDER_TAG_COLORS),
-        Action::FocusWindow(_) => tag("Window", WINDOW_TAG_COLORS),
+        Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => tag("Window", WINDOW_TAG_COLORS),
         Action::FocusBrowserTab(_) => tag("Tab", TAB_TAG_COLORS),
         Action::OpenUrl(_) => tag("Link", LINK_TAG_COLORS),
         Action::OpenWithDefaultHandler => tag("File", (rgb(220, 170, 119), DARK_TAG_TEXT)),
@@ -108,7 +108,9 @@ fn tag(label: &'static str, (fill, text): (COLORREF, COLORREF)) -> CandidateTag 
 /// 操作ヒント帯に出す、Enter で起きることの説明。
 pub(super) fn action_verb(action: &Action) -> &'static str {
     match action {
-        Action::FocusWindow(_) | Action::FocusBrowserTab(_) => "Switch \u{21B5}",
+        Action::FocusWindow(_) | Action::FocusAliasedWindow(_) | Action::FocusBrowserTab(_) => {
+            "Switch \u{21B5}"
+        }
         Action::ReplaceQuery(_) => "Complete \u{21B5}",
         Action::AzureLiveWorkItemSearch { .. }
         | Action::AzureLivePullRequestSearch { .. }

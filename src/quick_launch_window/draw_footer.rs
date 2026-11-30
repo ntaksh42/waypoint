@@ -35,14 +35,16 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
         return Vec::new();
     };
     let verb = match &entry.action {
-        Action::FocusWindow(_) => "Switch to window",
+        Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => "Switch to window",
         Action::FocusBrowserTab(_) => "Switch to tab",
         action => action_verb(action).trim_end_matches(ENTER).trim_end(),
     };
     let mut hints = vec![(ENTER, verb)];
     let has_path = !entry.path.is_empty();
     match &entry.action {
-        Action::FocusWindow(_) => hints.push(("Ctrl+W", "Close window")),
+        Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => {
+            hints.push(("Ctrl+W", "Close window"))
+        }
         Action::FocusBrowserTab(_) | Action::OpenUrl(_) => {
             if has_path {
                 hints.push(("Ctrl+C", "Copy URL"));
