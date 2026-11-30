@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::{HBRUSH, HFONT};
+use windows::Win32::Graphics::Gdi::{HBRUSH, HFONT, HMONITOR};
 
 use super::{azure_live, path_browse};
 use crate::quick_launch::{Entry, Index};
@@ -68,6 +68,8 @@ pub(in crate::quick_launch_window) struct State {
     pub(in crate::quick_launch_window) visible_results: usize,
     /// 検索画面を出すモニター (FR-9.12.1)。`layout::target_monitor` が読む
     pub(in crate::quick_launch_window) monitor: crate::config::MonitorChoice,
+    /// 表示中はレイアウトの再計算でも起動時と同じモニターを使う。
+    pub(in crate::quick_launch_window) shown_monitor: Option<HMONITOR>,
     pub(in crate::quick_launch_window) dpi: u32,
     pub(in crate::quick_launch_window) edit_font: Option<HFONT>,
     pub(in crate::quick_launch_window) name_font: Option<HFONT>,

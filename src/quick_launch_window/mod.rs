@@ -49,7 +49,7 @@ pub use configure::{
 };
 use dispatch::dispatch;
 pub use keys::handle_message;
-use layout::{apply_dpi, apply_window_chrome, target_monitor_dpi};
+use layout::{apply_dpi, apply_window_chrome, monitor_dpi, target_monitor};
 use search::update_results;
 // 寸法・配色は theme.rs に置くが、参照側は従来どおり `super::BACKGROUND`
 // のように辿れるようにする (分割で呼び出し側を書き換えないため)。
@@ -95,6 +95,7 @@ pub fn show(owner: HWND, origin: Option<HWND>) -> Result<()> {
             });
         }
     });
+    let monitor = target_monitor();
     let (window, edit) = STATE.with(|state| {
         let mut state = state.borrow_mut();
         if let Some(ranking) = crate::quick_launch_history::Ranking::latest() {
@@ -102,6 +103,7 @@ pub fn show(owner: HWND, origin: Option<HWND>) -> Result<()> {
         }
         state.owner = Some(owner);
         state.origin = origin;
+        state.shown_monitor = Some(monitor);
         // `k ` の一覧は表示ごとに取り直す (State::process_snapshot)
         state.process_snapshot = None;
         state.session_snapshot = None;
@@ -116,7 +118,7 @@ pub fn show(owner: HWND, origin: Option<HWND>) -> Result<()> {
     let (Some(window), Some(edit)) = (window, edit) else {
         return Ok(());
     };
-    let dpi = target_monitor_dpi();
+    let dpi = monitor_dpi(monitor);
     apply_dpi(window, dpi);
     // 前回の入力が残っているときは SetWindowTextW が同期で EN_CHANGE を送り、
     // update_results が走る。明示呼び出しを重ねると表示経路で 2 回走るので、
@@ -245,7 +247,7 @@ fn ensure_window(owner: HWND) -> Result<()> {
             state.background_brush = Some(background_brush);
             state.surface_brush = Some(surface_brush);
         });
-        apply_dpi(window, target_monitor_dpi());
+        apply_dpi(window, monitor_dpi(target_monitor()));
         apply_window_chrome(window);
     }
     Ok(())

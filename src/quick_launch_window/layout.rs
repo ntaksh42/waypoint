@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW, HFONT, InvalidateRect,
-    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS,
+    DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW, HFONT, HMONITOR,
+    InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETMARGINS};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -45,9 +45,7 @@ pub(super) fn rows_height(rows: &[RowKind], max_rows: usize) -> i32 {
 /// のあるモニター、`Primary` ならプライマリモニター。カーソル位置が取れない
 /// 場合はプライマリへ落とす。
 ///
-/// DPI 取得 (`target_monitor_dpi`) と配置 (`position_window`) が別々に
-/// モニターを選ぶと、寸法と表示先がずれうるので経路を 1 本にまとめてある。
-fn target_monitor() -> windows::Win32::Graphics::Gdi::HMONITOR {
+pub(super) fn target_monitor() -> HMONITOR {
     let choice = STATE.with(|state| state.borrow().monitor);
     let point = match choice {
         MonitorChoice::Primary => POINT { x: 0, y: 0 },
@@ -65,12 +63,12 @@ fn target_monitor() -> windows::Win32::Graphics::Gdi::HMONITOR {
     unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) }
 }
 
-pub(super) fn target_monitor_dpi() -> u32 {
+pub(super) fn monitor_dpi(monitor: HMONITOR) -> u32 {
     let mut dpi_x = 0u32;
     let mut dpi_y = 0u32;
     let result = unsafe {
         windows::Win32::UI::HiDpi::GetDpiForMonitor(
-            target_monitor(),
+            monitor,
             windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI,
             &mut dpi_x,
             &mut dpi_y,
@@ -80,8 +78,9 @@ pub(super) fn target_monitor_dpi() -> u32 {
 }
 
 pub(super) fn position_window(window: HWND, rows_height: i32, dpi: u32) {
+    let shown_monitor = STATE.with(|state| state.borrow().shown_monitor);
+    let monitor = shown_monitor.unwrap_or_else(target_monitor);
     unsafe {
-        let monitor = target_monitor();
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
