@@ -94,6 +94,8 @@ pub(in crate::quick_launch_window) struct State {
     /// (`everything::MATCH_CASE` 等の OR 合成)。モードを抜けても値は保持し、
     /// 次に `f ` へ入ったときも同じ絞り込みを引き継ぐ。
     pub(in crate::quick_launch_window) everything_flags: u32,
+    /// 一覧が Live 検索の応答を表示しているか。
+    pub(in crate::quick_launch_window) azure_live_shown: bool,
     /// `az wit ` 中だけ立てる。古い検索スレッドの結果を捨てるために使う。
     pub(in crate::quick_launch_window) azure_work_items_active: bool,
     pub(in crate::quick_launch_window) azure_work_item_reply_id: u32,
@@ -162,4 +164,14 @@ pub(in crate::quick_launch_window) struct State {
     pub(in crate::quick_launch_window) alias_edit: Option<super::alias_edit::AliasEdit>,
     /// `Ctrl+K` の操作一覧 (FR-9.33)。立っている間は検索欄が操作の絞り込みになる。
     pub(in crate::quick_launch_window) action_menu: Option<super::action_menu::ActionMenu>,
+}
+
+impl State {
+    /// Live 検索の実行中か、その結果を表示中か。
+    pub(super) fn has_azure_live_results(&self) -> bool {
+        self.azure_live_shown
+            || self.azure_work_items_active
+            || self.azure_pull_requests_live_active
+            || self.azure_pipelines_live_active
+    }
 }

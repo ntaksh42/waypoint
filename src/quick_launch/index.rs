@@ -194,16 +194,27 @@ impl Index {
     /// UI スレッドで走るので、候補 → `Entry` / `LowerKeys` の変換は呼び出し元
     /// (同期完了時のバックグラウンドスレッド、`build_azure`) で済ませてある。
     /// ここは所有権を移すのと、件数の少ないショートカット類の組み直しだけ。
+    /// 候補が前と同じなら何もせず `false` を返す。
     pub(crate) fn install_azure(
         &mut self,
         settings: &crate::config::QuickLaunchSettings,
         built: AzureBuilt,
-    ) {
+    ) -> bool {
+        let shortcuts = super::azure_shortcut_entries(&settings.azure_devops);
+        let new = super::azure_new::entries(&settings.azure_devops);
+        if self.azure == built.azure
+            && self.azure_work_items == built.work_items
+            && self.azure_shortcuts == shortcuts
+            && self.azure_new == new
+        {
+            return false;
+        }
         self.azure = built.azure;
         self.azure_work_items = built.work_items;
         self.azure_work_items_lower = built.work_items_lower;
-        self.azure_shortcuts = super::azure_shortcut_entries(&settings.azure_devops);
-        self.azure_new = super::azure_new::entries(&settings.azure_devops);
+        self.azure_shortcuts = shortcuts;
+        self.azure_new = new;
+        true
     }
 
     /// 候補の変換と差し替えを続けて行う。テスト・ベンチ用。

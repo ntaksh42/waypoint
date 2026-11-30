@@ -68,7 +68,7 @@ fn open_at(path: &Path, schema_ready: &AtomicBool) -> Result<Connection, String>
     Ok(connection)
 }
 
-fn init_schema(connection: &Connection) -> Result<(), String> {
+pub(super) fn init_schema(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS candidates (
@@ -106,6 +106,14 @@ fn init_schema(connection: &Connection) -> Result<(), String> {
                 color TEXT NOT NULL,
                 icon TEXT,
                 PRIMARY KEY (organization, project, name)
+            );
+            CREATE TABLE IF NOT EXISTS periodic_sync (
+                organization TEXT NOT NULL,
+                project TEXT NOT NULL,
+                target TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                synced_at INTEGER NOT NULL,
+                PRIMARY KEY (organization, project, target)
             );
             INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('schema_version', '2');",
         )

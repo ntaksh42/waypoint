@@ -210,7 +210,8 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     }
                     false
                 });
-                if settings_changed {
+                // 実行中に届いた手動の更新・設定変更もここで取り直す
+                if settings_changed || crate::azure_devops::forced_refresh_pending() {
                     // 設定リロード時の同期要求が旧同期の再入ガードに弾かれているため、
                     // ガード解除後のここで現在設定を使って取り直す。
                     refresh_azure_devops(hwnd);

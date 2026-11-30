@@ -118,18 +118,17 @@ pub(crate) fn sync_active_prs_to_shared_cache(
     client: &reqwest::blocking::Client,
     project: &AzureDevOpsProject,
     pat: &str,
+    force: bool,
 ) -> Result<(), String> {
     let organization = project.organization.trim().to_string();
     let project_name = project.project.trim().to_string();
-    if let Ok(conn) = shared_cache::open()
-        && shared_cache::is_fresh(
-            &conn,
-            &organization,
-            &project_name,
-            shared_cache::KIND_PULL_REQUESTS,
-            SHARED_CACHE_FRESHNESS,
-        )
-    {
+    if shared_cache::can_skip_fetch(
+        &organization,
+        &project_name,
+        shared_cache::KIND_PULL_REQUESTS,
+        SHARED_CACHE_FRESHNESS,
+        force,
+    ) {
         return Ok(());
     }
 
