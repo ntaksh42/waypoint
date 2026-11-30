@@ -227,7 +227,7 @@ pub(super) fn on_tab() {
     tab(unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
 }
 
-fn tab(shift: bool) {
+pub(super) fn tab(shift: bool) {
     let Some(edit) = STATE.with(|state| state.borrow().edit) else {
         return;
     };

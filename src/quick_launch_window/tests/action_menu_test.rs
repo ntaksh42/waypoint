@@ -177,6 +177,43 @@ fn a_window_stays_in_the_results_until_it_actually_closes() {
 }
 
 #[test]
+fn browse_action_opens_the_folder_even_with_shift_held() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_SHIFT,
+    };
+
+    let owner = make_launcher();
+    let path = r"C:\waypoint-audit-fixture";
+    STATE.with(|state| {
+        state.borrow_mut().index.entries = vec![Entry {
+            name: "Audit fixture".into(),
+            breadcrumb: String::new(),
+            path: path.into(),
+            action: Action::OpenFolder(OpenMode::NewWindow),
+            branch: None,
+            azure: None,
+        }];
+    });
+    type_query("Audit");
+    action_menu::begin();
+    type_query("browse");
+    assert_eq!(names(), ["Browse into"]);
+
+    let mut original = [0; 256];
+    unsafe { GetKeyboardState(&mut original).unwrap() };
+    let mut shift_held = original;
+    shift_held[VK_SHIFT.0 as usize] |= 0x80;
+    unsafe { SetKeyboardState(&shift_held).unwrap() };
+    action_menu::run();
+    unsafe { SetKeyboardState(&original).unwrap() };
+    let edit = STATE.with(|state| state.borrow().edit).unwrap();
+    let query = input::read_text(edit);
+    destroy_launcher(owner);
+
+    assert_eq!(query, format!("{path}\\"));
+}
+
+#[test]
 fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
     let owner = make_launcher();
 
