@@ -83,6 +83,13 @@ public class ReplaceSpecTests
 
         Assert.ThrowsAny<ArgumentException>(() => spec.Plan(new[] { Bookmark("a", "https://a.test/") }));
     }
+
+    [Fact]
+    public void The_preview_matcher_cannot_search_indefinitely()
+    {
+        var spec = new ReplaceSpec("example", "new", true, true, UseRegex: true, IgnoreCase: true);
+        Assert.InRange(spec.CreateMatcher().MatchTimeout, TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(1));
+    }
 }
 
 public class DuplicateFinderTests

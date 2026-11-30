@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using Waypoint.Bookmarks.Core.Bookmarks;
@@ -64,6 +65,11 @@ internal sealed class ReplaceDialog : Window
 
         IReadOnlyList<ReplaceChange> changes;
         try { changes = Spec().Plan(_targets); }
+        catch (RegexMatchTimeoutException)
+        {
+            _summary.Text = "The regular expression took too long. Simplify it and try again.";
+            return;
+        }
         catch (ArgumentException e)
         {
             _summary.Text = "Invalid regular expression: " + e.Message;

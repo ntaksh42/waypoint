@@ -9,14 +9,15 @@ public sealed record ReplaceChange(BookmarkNode Node, string NewTitle, string? N
 /// <summary>名前・URL の一括置換の指定。</summary>
 public sealed record ReplaceSpec(string Find, string Replacement, bool InTitle, bool InUrl, bool UseRegex, bool IgnoreCase)
 {
+    private static readonly TimeSpan _matchTimeout = TimeSpan.FromMilliseconds(200);
+
     /// <summary>対象のうち、実際に変わるものだけを返す。置換後の URL が空になるものは URL を変えない。</summary>
     /// <exception cref="ArgumentException">正規表現が正しくないとき。</exception>
     public IReadOnlyList<ReplaceChange> Plan(IEnumerable<BookmarkNode> targets)
     {
         if (Find.Length == 0) return Array.Empty<ReplaceChange>();
 
-        var options = IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None;
-        var regex = new Regex(UseRegex ? Find : Regex.Escape(Find), options);
+        var regex = CreateMatcher();
         var replacement = UseRegex ? Replacement : Replacement.Replace("$", "$$");
 
         var changes = new List<ReplaceChange>();
@@ -32,5 +33,11 @@ public sealed record ReplaceSpec(string Find, string Replacement, bool InTitle, 
             if (title != n.Title || url != n.Url) changes.Add(new ReplaceChange(n, title, url));
         }
         return changes;
+    }
+
+    internal Regex CreateMatcher()
+    {
+        var options = IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None;
+        return new Regex(UseRegex ? Find : Regex.Escape(Find), options, _matchTimeout);
     }
 }
