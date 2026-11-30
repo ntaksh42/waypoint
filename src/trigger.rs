@@ -229,15 +229,16 @@ unsafe extern "system" fn key_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         let own = info.dwExtraInfo == OWN_INPUT_TAG;
 
         if !own && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+            // 押し続けている間に修飾キーが離れても、同じ押下のリピートは外へ渡さない。
+            if SWALLOWED.with(|s| is_repeat_key(s.get(), info.vkCode)) {
+                return LRESULT(1);
+            }
             if let Some(f) = match_fallback(info.vkCode) {
-                let is_repeat =
-                    SWALLOWED.with(|s| is_repeat_key(s.replace(info.vkCode), info.vkCode));
-                if !is_repeat {
-                    if (f.mods & MOD_WIN).0 != 0 {
-                        break_win_chord();
-                    }
-                    post_hotkey(f.id);
+                SWALLOWED.with(|s| s.set(info.vkCode));
+                if (f.mods & MOD_WIN).0 != 0 {
+                    break_win_chord();
                 }
+                post_hotkey(f.id);
                 return LRESULT(1);
             }
         } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
@@ -253,7 +254,7 @@ unsafe extern "system" fn key_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 }
 
 fn is_repeat_key(previous: u32, current: u32) -> bool {
-    previous == current
+    previous != 0 && previous == current
 }
 
 /// 押されたキーが横取り対象で、修飾キーの状態も一致するか。
@@ -377,5 +378,27 @@ mod tests {
     fn held_fallback_key_only_triggers_on_the_first_keydown() {
         assert!(!is_repeat_key(0, b'W' as u32));
         assert!(is_repeat_key(b'W' as u32, b'W' as u32));
+    }
+
+    #[test]
+    fn a_swallowed_key_cannot_repeat_into_the_application_after_modifiers_change() {
+        use super::{SWALLOWED, key_proc};
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP};
+
+        let vk = u32::from(b'W');
+        let info = KBDLLHOOKSTRUCT {
+            vkCode: vk,
+            ..Default::default()
+        };
+        let lparam = LPARAM((&raw const info) as isize);
+        // 押下は横取り済み。修飾を離したので、新規のホットキーとしては一致しない。
+        SWALLOWED.with(|slot| slot.set(vk));
+        let repeat = unsafe { key_proc(0, WPARAM(WM_KEYDOWN as usize), lparam) };
+        let up = unsafe { key_proc(0, WPARAM(WM_KEYUP as usize), lparam) };
+
+        assert_eq!(repeat, LRESULT(1));
+        assert_eq!(up, LRESULT(1));
+        assert_eq!(SWALLOWED.with(|slot| slot.get()), 0);
     }
 }
