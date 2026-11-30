@@ -1,11 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace Waypoint.Settings;
 
 public partial class MainWindow
 {
+    private int _azureScopeRequestVersion;
+
     private async void SavePatAndLoad_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -50,51 +53,76 @@ public partial class MainWindow
         catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
     }
 
-    private async void LoadRepositories_Click(object sender, RoutedEventArgs e)
+    private async void LoadRepositories_Click(object sender, RoutedEventArgs e) =>
+        await ChooseAzureScopeAsync(AzureRepositories, "Interest repositories",
+            "Choose repositories to include. Leave everything unchecked to search all repositories.",
+            "Loading repositories...", "Repositories updated.", AzureClient.LoadRepositoriesAsync);
+
+    private async void LoadAreas_Click(object sender, RoutedEventArgs e) =>
+        await ChooseAzureScopeAsync(AzureAreas, "Interest areas",
+            "Choose Area Paths to include. Filter searches the whole path; indentation shows the hierarchy.",
+            "Loading area paths...", "Area paths updated.", AzureClient.LoadAreasAsync);
+
+    private async void SuggestAreas_Click(object sender, RoutedEventArgs e) =>
+        await ChooseAzureScopeAsync(AzureAreas, "Suggested interest areas",
+            "Areas are ranked by your assigned Work Items. Check entries to add them to this project.",
+            "Finding your assigned work items...", "Area paths updated from your suggestions.",
+            async (organization, project, pat) =>
+            {
+                var suggestions = await AzureClient.LoadAssignedAreaSuggestionsAsync(organization, project, pat);
+                return suggestions.Select(value => value[..value.LastIndexOf(" (", StringComparison.Ordinal)]).ToList();
+            });
+
+    internal readonly record struct AzureProjectScope(AzureProjectRow Row, string Organization, string Project)
     {
-        try
-        {
-            var (organization, project, pat) = await AzureProjectConnection();
-            AzureConnectionStatus.Text = "Loading repositories...";
-            var picker = new MultiSelectWindow("Interest repositories", "Choose repositories to include. Leave everything unchecked to search all repositories.", await AzureClient.LoadRepositoriesAsync(organization, project, pat), LinesToArray(AzureRepositories.Text).Select(value => value!.GetValue<string>())) { Owner = this };
-            if (picker.ShowDialog() != true) return;
-            AzureRepositories.Text = string.Join(Environment.NewLine, picker.Selected);
-            AzureConnectionStatus.Text = "Repositories updated.";
-            Changed();
-        }
-        catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
+        internal bool Matches(AzureProjectRow? row, string organization, string project) =>
+            ReferenceEquals(Row, row)
+            && Organization.Equals(organization.Trim(), StringComparison.OrdinalIgnoreCase)
+            && Project.Equals(project.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
-    private async void LoadAreas_Click(object sender, RoutedEventArgs e)
+    private async Task ChooseAzureScopeAsync(TextBox field, string title, string description,
+        string loadingMessage, string successMessage,
+        Func<string, string, string, Task<IReadOnlyList<string>>> load)
     {
+        var version = ++_azureScopeRequestVersion;
+        var organization = AzureOrganization.Text.Trim();
+        var project = AzureProject.Text.Trim();
+        if (_selectedAzureProject is not { } row || organization.Length == 0 || project.Length == 0)
+        {
+            AzureConnectionStatus.Text = "Select a watched project first.";
+            return;
+        }
+        var scope = new AzureProjectScope(row, organization, project);
+        bool CanApply()
+        {
+            if (version != _azureScopeRequestVersion) return false;
+            if (scope.Matches(_selectedAzureProject, AzureOrganization.Text, AzureProject.Text)) return true;
+            AzureConnectionStatus.Text = "The project selection changed. Choose again for the current project.";
+            return false;
+        }
         try
         {
-            var (organization, project, pat) = await AzureProjectConnection();
-            AzureConnectionStatus.Text = "Loading area paths...";
-            var picker = new MultiSelectWindow("Interest areas", "Choose Area Paths to include. Filter searches the whole path; indentation shows the hierarchy.", await AzureClient.LoadAreasAsync(organization, project, pat), LinesToArray(AzureAreas.Text).Select(value => value!.GetValue<string>())) { Owner = this };
-            if (picker.ShowDialog() != true) return;
-            AzureAreas.Text = string.Join(Environment.NewLine, picker.Selected);
-            AzureConnectionStatus.Text = "Area paths updated.";
-            Changed();
-        }
-        catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
-    }
+            CommitAzureProject();
+            AzureConnectionStatus.Text = loadingMessage;
+            var pat = await AzureCredential.ResolveAsync(organization, organization.Equals(AzureConnectionOrganization.Text.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? AzurePat.Password : "");
+            if (!CanApply()) return;
 
-    private async void SuggestAreas_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var (organization, project, pat) = await AzureProjectConnection();
-            AzureConnectionStatus.Text = "Finding your assigned work items...";
-            var suggestions = await AzureClient.LoadAssignedAreaSuggestionsAsync(organization, project, pat);
-            var paths = suggestions.Select(value => value[..value.LastIndexOf(" (", StringComparison.Ordinal)]).ToList();
-            var picker = new MultiSelectWindow("Suggested interest areas", "Areas are ranked by your assigned Work Items. Check entries to add them to this project.", paths, LinesToArray(AzureAreas.Text).Select(value => value!.GetValue<string>())) { Owner = this };
-            if (picker.ShowDialog() != true) return;
-            AzureAreas.Text = string.Join(Environment.NewLine, picker.Selected);
-            AzureConnectionStatus.Text = "Area paths updated from your suggestions.";
+            var choices = await load(organization, project, pat);
+            if (!CanApply()) return;
+            var selected = LinesToArray(field.Text).Select(value => value!.GetValue<string>());
+            var picker = new MultiSelectWindow(title, description, choices, selected) { Owner = this };
+            var accepted = picker.ShowDialog() == true;
+            if (!CanApply() || !accepted) return;
+            field.Text = string.Join(Environment.NewLine, picker.Selected);
+            AzureConnectionStatus.Text = successMessage;
             Changed();
         }
-        catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
+        catch (Exception error)
+        {
+            if (CanApply()) AzureConnectionStatus.Text = error.Message;
+        }
     }
 
     private async void SuggestPriorities_Click(object sender, RoutedEventArgs e)
@@ -118,17 +146,6 @@ public partial class MainWindow
             Changed();
         }
         catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
-    }
-
-    private async Task<(string Organization, string Project, string Pat)> AzureProjectConnection()
-    {
-        CommitAzureProject();
-        var organization = AzureOrganization.Text.Trim();
-        var project = AzureProject.Text.Trim();
-        if (organization.Length == 0 || project.Length == 0) throw new InvalidDataException("Select a watched project first.");
-        var pat = await AzureCredential.ResolveAsync(organization, organization.Equals(AzureConnectionOrganization.Text.Trim(), StringComparison.OrdinalIgnoreCase)
-            ? AzurePat.Password : "");
-        return (organization, project, pat);
     }
 
     private void ExportAzureProjects_Click(object sender, RoutedEventArgs e)

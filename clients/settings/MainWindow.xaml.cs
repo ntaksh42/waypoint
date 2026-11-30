@@ -389,6 +389,7 @@ public partial class MainWindow : Window
             if (result == MessageBoxResult.Cancel) { e.Cancel = true; return; }
             if (result == MessageBoxResult.Yes && !Save()) { e.Cancel = true; return; }
         }
+        _azureScopeRequestVersion++;
         _recorder?.Dispose();
     }
 
