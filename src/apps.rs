@@ -156,13 +156,23 @@ fn collect_shortcuts(dir: &Path, out: &mut Vec<App>) {
 /// ファイル I/O を伴うため、この確認自体は起動時 1 回だけ行う
 /// (`dynamic::refresh` と同じ非表示経路)。
 fn target_exists(shortcut_path: &str) -> bool {
-    resolve_target_cached(shortcut_path).is_some_and(|target| Path::new(&target).exists())
+    let Ok(modified) = fs::metadata(shortcut_path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    match resolve_target_cached(shortcut_path, modified) {
+        Some(LinkTarget::Filesystem(path)) => Path::new(&path).exists(),
+        Some(LinkTarget::Shell) => true,
+        None => false,
+    }
 }
 
-/// `.lnk` ごとの更新日時と解決したリンク先。リンク先が空文字列のものは
-/// 「パスを持たないショートカット」(File Explorer / Control Panel など
-/// シェル項目へのリンク) で、解決は成功しているので同じく記憶する。
-type TargetCache = Mutex<HashMap<String, (SystemTime, String)>>;
+#[derive(Clone)]
+enum LinkTarget {
+    Filesystem(String),
+    Shell,
+}
+
+type TargetCache = Mutex<HashMap<String, (SystemTime, LinkTarget)>>;
 
 /// 解決結果の記憶。設定の再読み込みのたびに全 `.lnk` を `IPersistFile::Load`
 /// し直さないための物 (実測で warm 時も 83 件で約 20ms)。リンク先が消えたかは
@@ -170,38 +180,35 @@ type TargetCache = Mutex<HashMap<String, (SystemTime, String)>>;
 /// 失敗 (COM 未初期化・読み込み失敗) は記憶しない。居座らないように。
 static TARGETS: LazyLock<TargetCache> = LazyLock::new(Mutex::default);
 
-/// 更新日時が前回と同じなら記憶したリンク先を返し、変わっていれば解決し直す。
-pub(crate) fn resolve_target_cached(shortcut_path: &str) -> Option<String> {
-    let modified = fs::metadata(shortcut_path)
-        .and_then(|m| m.modified())
-        .ok()?;
-    resolve_target_at(shortcut_path, modified)
+/// ファイルシステム上にあるリンク先だけを返す。
+/// ディレクトリ列挙で得た更新日時を渡せば、リンクごとの stat を省ける。
+pub(crate) fn resolve_target_at(shortcut_path: &str, modified: SystemTime) -> Option<String> {
+    match resolve_target_cached(shortcut_path, modified)? {
+        LinkTarget::Filesystem(path) => Some(path),
+        LinkTarget::Shell => None,
+    }
 }
 
-/// `resolve_target_cached` の、更新日時を呼び出し側が既に持っている版。
-/// ディレクトリ列挙で得た値を渡せば、リンクごとの stat を省ける。
-pub(crate) fn resolve_target_at(shortcut_path: &str, modified: SystemTime) -> Option<String> {
+/// 更新日時が前回と同じなら記憶したリンク先を返し、変わっていれば解決し直す。
+fn resolve_target_cached(shortcut_path: &str, modified: SystemTime) -> Option<LinkTarget> {
     let cached = TARGETS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(shortcut_path)
         .filter(|(at, _)| *at == modified)
         .map(|(_, target)| target.clone());
-    let target = match cached {
-        Some(target) => target,
-        None => {
-            let target = resolve_target(shortcut_path)?;
-            TARGETS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(shortcut_path.to_string(), (modified, target.clone()));
-            target
-        }
-    };
-    (!target.is_empty()).then_some(target)
+    if cached.is_some() {
+        return cached;
+    }
+    let target = resolve_target(shortcut_path)?;
+    TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(shortcut_path.to_string(), (modified, target.clone()));
+    Some(target)
 }
 
-fn resolve_target(shortcut_path: &str) -> Option<String> {
+fn resolve_target(shortcut_path: &str) -> Option<LinkTarget> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let persist = link.cast::<IPersistFile>().ok()?;
@@ -214,14 +221,56 @@ fn resolve_target(shortcut_path: &str) -> Option<String> {
         let mut target = vec![0u16; 32768];
         link.GetPath(&mut target, std::ptr::null_mut(), 0).ok()?;
         let len = target.iter().position(|ch| *ch == 0)?;
-        // 空はシェル項目へのリンク (パスを持たない)。解決自体は成功している
-        Some(String::from_utf16_lossy(&target[..len]))
+        if len != 0 {
+            return Some(LinkTarget::Filesystem(String::from_utf16_lossy(
+                &target[..len],
+            )));
+        }
+        // ファイルパスが無いときは、PIDL を持つシェル項目だけを候補に残す。
+        let pidl = link.GetIDList().ok()?;
+        if pidl.is_null() {
+            return None;
+        }
+        CoTaskMemFree(Some(pidl.cast()));
+        Some(LinkTarget::Shell)
     }
 }
 
 #[cfg(test)]
 mod scan_tests {
     use super::*;
+
+    #[test]
+    fn a_control_panel_shortcut_can_be_launched_without_a_filesystem_target() {
+        use windows::Win32::UI::Shell::SHParseDisplayName;
+        use windows::core::{HSTRING, w};
+
+        let _com = crate::shell::ComGuard::new();
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let shortcut = std::env::temp_dir().join(format!("waypoint-control-panel-{id:x}.lnk"));
+        let shortcut = shortcut.to_str().unwrap();
+        unsafe {
+            let mut pidl = std::ptr::null_mut();
+            SHParseDisplayName(w!("shell:ControlPanelFolder"), None, &mut pidl, 0, None).unwrap();
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let set = link.SetIDList(pidl);
+            CoTaskMemFree(Some(pidl.cast()));
+            set.unwrap();
+            link.cast::<IPersistFile>()
+                .unwrap()
+                .Save(&HSTRING::from(shortcut), true)
+                .unwrap();
+        }
+
+        let modified = fs::metadata(shortcut).unwrap().modified().unwrap();
+        let exists = target_exists(shortcut);
+        let filesystem_target = resolve_target_at(shortcut, modified);
+        fs::remove_file(shortcut).unwrap();
+
+        assert!(exists);
+        assert_eq!(filesystem_target, None);
+    }
 
     #[test]
     fn a_broken_user_shortcut_does_not_hide_a_working_global_shortcut() {
