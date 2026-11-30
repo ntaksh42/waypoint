@@ -25,7 +25,7 @@ pub(crate) fn save_pruned_config(
     before: &Config,
     missing: &[String],
 ) -> std::io::Result<Option<PrunedConfig>> {
-    let _write = super::write_lock::ConfigWriteLock::acquire()?;
+    let _write = super::write_lock::ConfigWriteLock::acquire(config_path)?;
     let original = std::fs::read_to_string(config_path)?;
     let mut on_disk: Config = serde_json::from_str(&original).map_err(std::io::Error::other)?;
     if let Ok(shared) = std::fs::read_to_string(config_path.with_file_name("shared.json")) {

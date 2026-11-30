@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{Config, Item, write_atomic, write_lock::ConfigWriteLock};
 
 pub(crate) fn save_favorite(path: &Path, item: Item) -> io::Result<Option<Config>> {
-    let _write = ConfigWriteLock::acquire()?;
+    let _write = ConfigWriteLock::acquire(path)?;
     let original = match std::fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             std::fs::read_to_string(path.with_extension("bak.json"))?

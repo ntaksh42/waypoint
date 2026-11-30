@@ -365,10 +365,10 @@ fn merge_shared_settings_text(cfg: &mut Config, text: &str) {
 /// こちらの失敗は致命的ではないため、`config.json` の保存が成功していれば
 /// エラーにしない (ログにのみ残す)。
 pub fn save(cfg: &Config) -> std::io::Result<()> {
-    let _write = write_lock::ConfigWriteLock::acquire()?;
     let Some(path) = config_path() else {
         return Err(std::io::Error::other("APPDATA を解決できない"));
     };
+    let _write = write_lock::ConfigWriteLock::acquire(&path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

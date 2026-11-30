@@ -21,7 +21,7 @@ fn save_at(
     path: &Path,
     optimize: impl FnOnce(&mut AzureDevOpsSettings) -> usize,
 ) -> io::Result<usize> {
-    let _write = ConfigWriteLock::acquire()?;
+    let _write = ConfigWriteLock::acquire(path)?;
     let original = match std::fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             std::fs::read_to_string(path.with_extension("bak.json"))?
