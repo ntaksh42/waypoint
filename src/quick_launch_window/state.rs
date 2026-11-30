@@ -61,6 +61,7 @@ pub(in crate::quick_launch_window) struct State {
     /// ウィンドウは閉じずに続けて検索できるようにするため、
     /// `pending` (Enter で実行する項目) とは別に持つ。
     pub(in crate::quick_launch_window) pending_add: Option<Entry>,
+    pub(in crate::quick_launch_window) pending_window_closes: Vec<isize>,
     /// `Ctrl+C` でパスをクリップボードへコピーした直後に立てる。
     /// 検索窓のバッジを一時的に `COPIED` へ差し替えるのに使い、
     /// 次のキー入力 (`update_results`) で通常のバッジへ戻る。

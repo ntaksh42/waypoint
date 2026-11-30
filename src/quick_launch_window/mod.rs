@@ -27,6 +27,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod window_close;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;

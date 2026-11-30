@@ -31,6 +31,10 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             super::alias_edit::check_live_results(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == super::window_close::CLOSE_WINDOW_TIMER => {
+            super::window_close::poll(hwnd);
+            LRESULT(0)
+        }
         super::WM_WORKSPACES_READY => {
             STATE.with(|state| {
                 let edit = state.borrow().edit;

@@ -123,6 +123,60 @@ fn windows_settings_search_keeps_its_dedicated_search_keys() {
 }
 
 #[test]
+fn a_window_stays_in_the_results_until_it_actually_closes() {
+    let owner = make_launcher();
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, SW_SHOWNOACTIVATE, ShowWindow, WS_POPUP,
+    };
+    let target = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            windows::core::w!("STATIC"),
+            windows::core::w!("document test"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    unsafe {
+        let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
+    }
+    STATE.with(|state| {
+        state.borrow_mut().index.refresh_dynamic(
+            &Default::default(),
+            &crate::dynamic::Menus {
+                all_windows: vec![crate::dynamic::WindowEntry {
+                    title: "Document".into(),
+                    hwnd: target.0 as isize,
+                    process_name: String::new(),
+                }],
+                ..Default::default()
+            },
+        );
+    });
+    type_query("w doc");
+    input::close_selected_window();
+    let window = STATE.with(|state| state.borrow().window).unwrap();
+    super::super::window_close::poll(window);
+    let after_request = names();
+    unsafe {
+        DestroyWindow(target).unwrap();
+    }
+    super::super::window_close::poll(window);
+    let after_close = names();
+    destroy_launcher(owner);
+    assert_eq!(after_request, ["Document"]);
+    assert!(after_close.is_empty());
+}
+
+#[test]
 fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
     let owner = make_launcher();
 
