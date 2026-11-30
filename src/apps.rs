@@ -10,7 +10,7 @@
 //! `CoCreateInstance` が静かに失敗し、全件が壊れたリンク扱いで
 //! 除外される (実測で確認済み)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -41,12 +41,19 @@ pub struct App {
 /// 2 つのスタートメニューを合わせて列挙する。
 /// アンインストール後も残った壊れたショートカットは除く。
 pub fn scan() -> Vec<App> {
+    scan_roots(&start_menu_roots(), target_exists)
+}
+
+fn scan_roots(roots: &[PathBuf], exists: impl Fn(&str) -> bool + Sync) -> Vec<App> {
     let mut apps = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for root in start_menu_roots() {
-        collect(&root, &mut apps, &mut seen);
+    for root in roots {
+        collect_shortcuts(root, &mut apps);
     }
-    retain_existing(apps)
+    let mut apps = retain_existing(apps, exists);
+    let mut seen = HashSet::new();
+    // 同名の実行可能な候補では、先に列挙したユーザー用を優先する。
+    apps.retain(|app| seen.insert(app.name.to_lowercase()));
+    apps
 }
 
 /// 解決に使うスレッド数。`.lnk` の `IPersistFile::Load` が 1 件ずつ I/O を
@@ -56,16 +63,17 @@ const RESOLVE_WORKERS: usize = 4;
 /// 実体のあるショートカットだけを、元の順序を保って残す。
 ///
 /// `IShellLinkW` は STA 前提なので、各スレッドが自前で COM を初期化する。
-fn retain_existing(apps: Vec<App>) -> Vec<App> {
+fn retain_existing(apps: Vec<App>, exists: impl Fn(&str) -> bool + Sync) -> Vec<App> {
     let chunk = apps.len().div_ceil(RESOLVE_WORKERS).max(1);
     std::thread::scope(|scope| {
         let workers: Vec<_> = apps
             .chunks(chunk)
             .map(|part| {
+                let exists = &exists;
                 scope.spawn(move || {
                     let _com = crate::shell::ComGuard::new();
                     part.iter()
-                        .filter(|app| target_exists(&app.shortcut_path))
+                        .filter(|app| exists(&app.shortcut_path))
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -99,7 +107,17 @@ fn known_folder_path(id: &windows::core::GUID) -> Option<PathBuf> {
     }
 }
 
-pub fn collect(dir: &Path, out: &mut Vec<App>, seen: &mut std::collections::HashSet<String>) {
+pub fn collect(dir: &Path, out: &mut Vec<App>, seen: &mut HashSet<String>) {
+    let mut shortcuts = Vec::new();
+    collect_shortcuts(dir, &mut shortcuts);
+    out.extend(
+        shortcuts
+            .into_iter()
+            .filter(|app| seen.insert(app.name.to_lowercase())),
+    );
+}
+
+fn collect_shortcuts(dir: &Path, out: &mut Vec<App>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -109,7 +127,7 @@ pub fn collect(dir: &Path, out: &mut Vec<App>, seen: &mut std::collections::Hash
         };
         let path = entry.path();
         if file_type.is_dir() && !file_type.is_symlink() {
-            collect(&path, out, seen);
+            collect_shortcuts(&path, out);
             continue;
         }
         if !path
@@ -124,11 +142,6 @@ pub fn collect(dir: &Path, out: &mut Vec<App>, seen: &mut std::collections::Hash
         else {
             continue;
         };
-        // 同名ショートカットはユーザー版を優先 (先に列挙される Programs 側が勝つ)
-        let key = name.to_lowercase();
-        if !seen.insert(key) {
-            continue;
-        }
         out.push(App {
             name,
             shortcut_path: path.to_string_lossy().into_owned(),
@@ -203,5 +216,29 @@ fn resolve_target(shortcut_path: &str) -> Option<String> {
         let len = target.iter().position(|ch| *ch == 0)?;
         // 空はシェル項目へのリンク (パスを持たない)。解決自体は成功している
         Some(String::from_utf16_lossy(&target[..len]))
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_user_shortcut_does_not_hide_a_working_global_shortcut() {
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let root = std::env::temp_dir().join(format!("waypoint-apps-{id:x}"));
+        let user = root.join("user");
+        let shared = root.join("shared");
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(user.join("App.lnk"), []).unwrap();
+        let valid = shared.join("App.lnk");
+        fs::write(&valid, []).unwrap();
+
+        let apps = scan_roots(&[user, shared], |path| Path::new(path) == valid);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(apps.len(), 1);
+        assert_eq!(Path::new(&apps[0].shortcut_path), valid);
     }
 }
