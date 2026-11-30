@@ -57,6 +57,20 @@ fn refresh_work(settings: &AzureDevOpsSettings) -> RefreshWork {
 /// 同期を一つに直列化する。設定保存と手動更新が重なっても API と DB を競合させない。
 pub(crate) static REFRESHING: AtomicBool = AtomicBool::new(false);
 
+/// 次に始める同期で、10 分以内の同期を理由にした省略をしない要求。
+/// 実行中で受け付けられなかった要求もここに残り、終了通知の後で処理する。
+static FORCE_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// 手動の更新と設定変更の後に、`refresh_async` より先に呼ぶ。
+pub(crate) fn request_forced_refresh() {
+    FORCE_REQUESTED.store(true, Ordering::Release);
+}
+
+/// まだ処理していない強制取得の要求があるか。
+pub(crate) fn forced_refresh_pending() -> bool {
+    FORCE_REQUESTED.load(Ordering::Acquire)
+}
+
 /// 「実行中」フラグを、正常終了でもパニックでも必ず下ろす RAII ガード。
 ///
 /// ワーカースレッドの末尾で `store(false)` するだけだと、途中のパニックで
@@ -118,6 +132,8 @@ pub fn refresh_async(settings: AzureDevOpsSettings, notify: HWND, message: u32) 
     let Some(running) = RunningFlag::acquire(&REFRESHING) else {
         return false;
     };
+    // 実行権を取れた同期だけが要求を引き取る
+    let force = FORCE_REQUESTED.swap(false, Ordering::AcqRel);
     let notify = notify.0 as isize;
     thread::spawn(move || {
         let running = running;
@@ -153,7 +169,7 @@ pub fn refresh_async(settings: AzureDevOpsSettings, notify: HWND, message: u32) 
                                         );
                                         return;
                                     };
-                                    if let Err(error) = refresh_project(client, project, pat) {
+                                    if let Err(error) = refresh_project(client, project, pat, force) {
                                         crate::panic_log::record(&format!(
                                             "azure devops: refresh {}/{} failed: {error}",
                                             project.organization, project.project

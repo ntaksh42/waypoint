@@ -40,18 +40,17 @@ pub(crate) fn sync_work_items_to_shared_cache(
     project: &AzureDevOpsProject,
     pat: &str,
     current_user: Option<&str>,
+    force: bool,
 ) -> Result<(), String> {
     let organization = project.organization.trim().to_string();
     let project_name = project.project.trim().to_string();
-    if let Ok(conn) = shared_cache::open()
-        && shared_cache::is_fresh(
-            &conn,
-            &organization,
-            &project_name,
-            shared_cache::KIND_WORK_ITEMS,
-            SHARED_CACHE_FRESHNESS,
-        )
-    {
+    if shared_cache::can_skip_fetch(
+        &organization,
+        &project_name,
+        shared_cache::KIND_WORK_ITEMS,
+        SHARED_CACHE_FRESHNESS,
+        force,
+    ) {
         return Ok(());
     }
 
