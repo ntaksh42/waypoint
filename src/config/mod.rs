@@ -3,6 +3,7 @@
 //! 設定は `%APPDATA%\waypoint\config.json` に置く単一 JSON。
 //! 手編集を想定するため、項目順を保つ (serde_json の preserve_order) 。
 
+mod azure_optimization;
 mod defaults;
 mod expand;
 mod favorite;
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use azure_optimization::save_azure_optimization;
 use defaults::default_config;
 pub use defaults::my_special_folders_item;
 pub use expand::expand;

@@ -26,24 +26,18 @@ pub fn optimize_async(settings: AzureDevOpsSettings, notify: HWND, message: u32)
             .recv()
             .map_err(|_| "Recent activity worker stopped unexpectedly.".to_string())
             .and_then(|result| result)
-            .and_then(|activity| match crate::config::load() {
-                crate::config::LoadOutcome::Loaded(mut config)
-                | crate::config::LoadOutcome::Created(mut config) => {
-                    let optimized = apply_optimization(
-                        &mut config.settings.quick_launch.azure_devops,
-                        &activity,
+            .and_then(|activity| {
+                let optimized = crate::config::save_azure_optimization(|azure| {
+                    apply_optimization(azure, &activity)
+                })
+                .map_err(|error| format!("Could not save optimization: {error}"))?;
+                if optimized == 0 {
+                    return Err(
+                        "No recent work item activity found in the last 90 days.".to_string()
                     );
-                    if optimized == 0 {
-                        return Err(
-                            "No recent work item activity found in the last 90 days.".to_string()
-                        );
-                    }
-                    crate::config::save(&config)
-                        .map_err(|error| format!("Could not save optimization: {error}"))?;
-                    let failed = activity.iter().filter(|project| project.failed).count();
-                    Ok((optimized, failed))
                 }
-                crate::config::LoadOutcome::Failed(error) => Err(error),
+                let failed = activity.iter().filter(|project| project.failed).count();
+                Ok((optimized, failed))
             });
         let result = result.map(|(optimized, failed)| format!(
             "Saved priorities and iteration filters for {optimized} project(s). {failed} failed project(s) kept unchanged."
