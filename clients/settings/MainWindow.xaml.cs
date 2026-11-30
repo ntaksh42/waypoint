@@ -302,15 +302,14 @@ public partial class MainWindow : Window
         try
         {
             ApplyControls();
-            // 開いた後に他の設定画面や Quick Launch (Ctrl+Shift+Enter) が保存した
-            // 内容を、黙って古い設定で上書きしない
-            var diskText = _store.ReadDiskText();
-            if (_store.ChangedOnDisk(diskText) && MessageBox.Show(this,
-                    "The configuration was changed outside this window (another Settings window or a Quick Launch favorite) after it was opened.\n\n" +
+            // 開いた後に他から変更された config.json と shared.json を検出する。
+            var diskVersion = _store.ReadDiskVersion();
+            if (_store.ChangedOnDisk(diskVersion) && MessageBox.Show(this,
+                    "The configuration was changed outside this window after it was opened.\n\n" +
                     "Saving now overwrites those changes. Close and reopen Settings to keep them.\n\nOverwrite anyway?",
                     "Waypoint", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return false;
-            _store.Save(diskText);
+            _store.Save(diskVersion);
             _dirty = false;
             StatusText.Text = "Saved and reloaded.";
             return true;

@@ -33,14 +33,14 @@ public sealed class ConfigStore
         _notifyTray = notifyTray;
     }
     private string SharedSettingsPath => Path.Combine(Path.GetDirectoryName(ConfigPath)!, "shared.json");
-    // 最後に読んだ / 書いた config.json の内容。保存前に外部からの変更
-    // (別の設定画面・Quick Launch のお気に入り登録) を検出するのに使う。
-    private string? _diskText;
+    internal readonly record struct DiskVersion(string? ConfigText, string? SharedSettingsText);
+    // 最後に読んだ / 書いた両ファイルの内容。保存前に外部からの変更を検出する。
+    private DiskVersion _diskVersion;
 
     public void Load()
     {
-        _diskText = ReadDiskText();
-        if (_diskText is { } text)
+        _diskVersion = ReadDiskVersion();
+        if (_diskVersion.ConfigText is { } text)
         {
             Root = JsonNode.Parse(text) as JsonObject
                 ?? throw new InvalidDataException("config.json must be a JSON object.");
@@ -52,24 +52,24 @@ public sealed class ConfigStore
         // 常駐部 (config::load) と同じく、中断された保存で config.json だけが
         // 消えた場合は .bak.json から戻す。保存は shared.json も書き換えるので、
         // 既存の共有設定を取り込んでから書き出す。
-        Root = TryReadObject(Path.ChangeExtension(ConfigPath, "bak.json")) ?? DefaultConfig();
+        Root = TryParseObject(ReadTextOrNull(Path.ChangeExtension(ConfigPath, "bak.json"))) ?? DefaultConfig();
         EnsureShape();
         ApplySharedSettings();
-        Save(expectedDiskText: null);
+        Save(_diskVersion);
     }
 
     private void ApplySharedSettings()
     {
-        if (TryReadObject(SharedSettingsPath) is { } shared) Root["settings"] = shared;
+        if (TryParseObject(_diskVersion.SharedSettingsText) is { } shared) Root["settings"] = shared;
     }
 
-    private static JsonObject? TryReadObject(string path)
+    private static JsonObject? TryParseObject(string? text)
     {
-        try { return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject : null; }
+        try { return text is null ? null : JsonNode.Parse(text) as JsonObject; }
         catch (JsonException) { return null; }
     }
 
-    public void Save(string? expectedDiskText)
+    internal void Save(DiskVersion expectedVersion)
     {
         EnsureShape();
         var options = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -83,11 +83,16 @@ public sealed class ConfigStore
         catch (AbandonedMutexException) { }
         try
         {
-            if (ReadDiskText() != expectedDiskText)
+            if (ReadDiskVersion() != expectedVersion)
                 throw new IOException("The configuration changed again before saving. Review the latest version and try again.");
             WriteAtomic(ConfigPath, text);
-            _diskText = text;
-            try { WriteAtomic(SharedSettingsPath, Root["settings"]!.ToJsonString(options)); }
+            _diskVersion = expectedVersion with { ConfigText = text };
+            try
+            {
+                var sharedText = Root["settings"]!.ToJsonString(options);
+                WriteAtomic(SharedSettingsPath, sharedText);
+                _diskVersion = new(text, sharedText);
+            }
             catch (IOException) { }
         }
         finally
@@ -99,15 +104,17 @@ public sealed class ConfigStore
         if (tray != 0) _ = PostMessage(tray, WmReloadConfig, 0, 0);
     }
 
-    /// <summary>読み込み後に config.json が他から書き換えられたか。</summary>
-    public string? ReadDiskText()
+    internal DiskVersion ReadDiskVersion() =>
+        new(ReadTextOrNull(ConfigPath), ReadTextOrNull(SharedSettingsPath));
+
+    private static string? ReadTextOrNull(string path)
     {
-        try { return File.ReadAllText(ConfigPath); }
+        try { return File.ReadAllText(path); }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
 
-    public bool ChangedOnDisk(string? diskText) => diskText != _diskText;
+    internal bool ChangedOnDisk(DiskVersion diskVersion) => diskVersion != _diskVersion;
 
     public JsonObject Settings => RequireObject(Root, "settings");
     public JsonObject Variables => RequireObject(Root, "variables");
