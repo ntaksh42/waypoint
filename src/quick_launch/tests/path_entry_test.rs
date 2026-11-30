@@ -30,6 +30,10 @@ fn rejects_non_paths() {
         r"foo\bar",
         "http://example.com",
         r"\",
+        r"\folder",
+        r"\\",
+        r"\\\folder",
+        "/folder",
         r"ps C:\x",
     ] {
         assert!(normalize_path_input(query).is_none(), "{query}");

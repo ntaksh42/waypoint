@@ -9,7 +9,7 @@ use crate::config::OpenMode;
 /// 入力を開けるパスとして正規化する。パスらしくなければ `None`。
 ///
 /// 前後の空白と二重引用符 (エクスプローラーの「パスのコピー」が付ける) を除き、
-/// `/` を `\` に揃える。`X:\` で始まるか、`\` で始まる (UNC) ものだけを通す。
+/// `/` を `\` に揃える。`X:\` か `\\server` で始まるものだけを通す。
 /// 相対パス・`C:` 単独・URL は通さない (誤爆防止)。
 pub fn normalize_path_input(query: &str) -> Option<String> {
     let trimmed = query.trim().trim_matches('"').trim();
@@ -18,7 +18,9 @@ pub fn normalize_path_input(query: &str) -> Option<String> {
     let first = chars.next()?;
     let is_drive =
         first.is_ascii_alphabetic() && chars.next() == Some(':') && chars.next() == Some('\\');
-    let is_unc = first == '\\' && path.len() > 1;
+    let is_unc = path
+        .strip_prefix(r"\\")
+        .is_some_and(|server| !server.is_empty() && !server.starts_with('\\'));
     (is_drive || is_unc).then_some(path)
 }
 
