@@ -35,13 +35,20 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             super::window_close::poll(hwnd);
             LRESULT(0)
         }
-        super::WM_WORKSPACES_READY => {
+        super::WM_WORKSPACES_READY | super::WM_AGENT_SESSIONS_READY => {
+            let prefix = if message == super::WM_WORKSPACES_READY {
+                crate::quick_launch::WORKSPACE_PREFIX
+            } else {
+                crate::quick_launch::AGENT_SESSIONS_PREFIX
+            };
             STATE.with(|state| {
                 let edit = state.borrow().edit;
-                if edit.is_some_and(|edit| {
-                    super::input::read_text(edit).starts_with(crate::quick_launch::WORKSPACE_PREFIX)
-                }) {
-                    update_results(state);
+                if edit.is_some_and(|edit| super::input::read_text(edit).starts_with(prefix)) {
+                    if message == super::WM_WORKSPACES_READY {
+                        update_results(state);
+                    } else {
+                        super::alias_edit::refresh_keeping_selection(state);
+                    }
                 }
             });
             LRESULT(0)
@@ -280,4 +287,52 @@ unsafe fn measure_list_item(measure: &mut MEASUREITEMSTRUCT) {
         Some(RowKind::Header(_)) => scale(HEADER_HEIGHT, dpi) as u32,
         _ => scale(ROW_HEIGHT, dpi) as u32,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SetWindowTextW, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    #[test]
+    fn session_refresh_updates_an_active_session_search_only() {
+        let edit = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                w!("other search"),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                24,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        STATE.with(|state| state.borrow_mut().edit = Some(edit));
+        let notify = || {
+            dispatch(
+                edit,
+                super::super::WM_AGENT_SESSIONS_READY,
+                WPARAM(0),
+                LPARAM(0),
+            );
+            STATE.with(|state| state.borrow().session_snapshot.is_some())
+        };
+        let refreshed_unrelated_query = notify();
+        unsafe { SetWindowTextW(edit, w!("cs example")).unwrap() };
+        let refreshed_session_query = notify();
+        STATE.with(|state| *state.borrow_mut() = Default::default());
+        unsafe { DestroyWindow(edit).unwrap() };
+
+        assert!(!refreshed_unrelated_query);
+        assert!(refreshed_session_query);
+    }
 }

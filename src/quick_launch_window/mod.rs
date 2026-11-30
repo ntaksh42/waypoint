@@ -69,14 +69,23 @@ pub const WM_QUICK_LAUNCH_AZURE_RESULTS: u32 = WM_APP + 7;
 /// パスのサブディレクトリ列挙スレッドが結果を返す通知 (FR-9.25)。
 pub const WM_QUICK_LAUNCH_PATH_LIST: u32 = WM_APP + 14;
 pub(super) const WM_WORKSPACES_READY: u32 = WM_APP + 60;
+pub(super) const WM_AGENT_SESSIONS_READY: u32 = WM_APP + 61;
 
 pub fn show(owner: HWND, origin: Option<HWND>) -> Result<()> {
     ensure_window(owner)?;
     if let Some(window) = STATE.with(|state| state.borrow().window) {
         crate::icon::set_notify(window);
+        // `cs ` の読み取りは専用スレッドで行い、完了したら一覧を更新する。
+        let handle = window.0 as usize;
+        crate::agent_sessions::refresh_async(move || unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(handle as *mut _)),
+                WM_AGENT_SESSIONS_READY,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        });
     }
-    // `cs ` (FR-9.15.6) 用。読み取りは専用スレッドで、表示を待たせない
-    crate::agent_sessions::refresh_async();
     // `t ` 用。送り込みで取りこぼした変化を、開くたびに拡張から取り直して直す。
     // host の窓の列挙も含めて別スレッドで行い、表示を待たせない
     std::thread::spawn(crate::browser_tabs::request_refresh);

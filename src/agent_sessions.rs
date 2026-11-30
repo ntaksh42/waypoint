@@ -82,18 +82,19 @@ pub fn latest() -> Arc<Vec<Session>> {
 }
 
 /// セッション一覧の読み直しを専用スレッドで始める。実行中なら何もしない。
-pub fn refresh_async() {
+pub fn refresh_async(notify: impl FnOnce() + Send + 'static) {
     let last_finished = *LAST_FINISHED.lock().unwrap_or_else(|e| e.into_inner());
     if !scan_due(last_finished, Instant::now()) || RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         let sessions = std::panic::catch_unwind(scan).ok();
         if let Some(sessions) = sessions {
             *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(sessions));
         }
         *LAST_FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         RUNNING.store(false, Ordering::Release);
+        notify();
     });
 }
 
