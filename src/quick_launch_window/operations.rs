@@ -2,7 +2,7 @@
 
 use super::badge::action_verb;
 use crate::config::OpenMode;
-use crate::quick_launch::{Action, Entry, Operation};
+use crate::quick_launch::{Action, Entry, Operation, normalize_path_input};
 
 /// 一覧の 1 行: 操作、表示名、同じ操作を直接呼ぶキー (無ければ空)。
 pub(super) type MenuItem = (Operation, &'static str, &'static str);
@@ -35,7 +35,7 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
                     "Ctrl+Enter",
                 ),
             ]);
-            if can_browse {
+            if can_browse && normalize_path_input(&entry.path).is_some() {
                 items.push((Operation::Browse, "Browse into", "Tab"));
             }
             items.extend([
@@ -99,5 +99,31 @@ pub(super) fn replaced_action(operation: Operation, editor_command: &str) -> Opt
         Operation::OpenInTerminal => Some(Action::OpenInTerminal),
         Operation::OpenInEditor => Some(Action::OpenInEditor(editor_command.to_string())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browse_is_offered_only_for_an_absolute_folder_path() {
+        let mut entry = Entry {
+            name: "Folder".into(),
+            path: r"C:relative".into(),
+            breadcrumb: String::new(),
+            action: Action::OpenFolder(OpenMode::Reuse),
+            branch: None,
+            azure: None,
+        };
+        let has_browse = |entry: &Entry| {
+            operations(entry, true)
+                .iter()
+                .any(|(operation, ..)| *operation == Operation::Browse)
+        };
+
+        assert!(!has_browse(&entry));
+        entry.path = r"C:\absolute".into();
+        assert!(has_browse(&entry));
     }
 }
