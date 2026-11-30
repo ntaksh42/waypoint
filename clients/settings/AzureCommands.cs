@@ -132,20 +132,44 @@ public partial class MainWindow
         try
         {
             AzureConnectionStatus.Text = "Checking recent work-item activity...";
-            var activity = new List<(AzureProjectRow Project, int Count)>();
-            foreach (var project in _azureProjects)
+            var typedOrganization = AzureConnectionOrganization.Text.Trim();
+            var typedPat = AzurePat.Password;
+            async Task<int> CountRecent(string organization, string project)
             {
-                var pat = await AzureCredential.ResolveAsync(project.Organization, project.Organization.Equals(AzureConnectionOrganization.Text.Trim(), StringComparison.OrdinalIgnoreCase)
-                    ? AzurePat.Password : "");
-                activity.Add((project, await AzureClient.CountRecentAssignedWorkItemsAsync(project.Organization, project.Project, pat)));
+                var pat = await AzureCredential.ResolveAsync(organization,
+                    organization.Equals(typedOrganization, StringComparison.OrdinalIgnoreCase) ? typedPat : "");
+                return await AzureClient.CountRecentAssignedWorkItemsAsync(organization, project, pat);
             }
-            foreach (var (project, priority) in activity.OrderByDescending(value => value.Count).ThenBy(value => value.Project.Project, StringComparer.OrdinalIgnoreCase).Select((value, index) => (value.Project, index)))
-                project.ProjectNode["priority"] = priority;
+            if (!await TrySuggestAzurePrioritiesAsync(_azureProjects, CountRecent, CommitAzureProject))
+            {
+                AzureConnectionStatus.Text = "Projects or their priorities changed. Run the suggestion again.";
+                return;
+            }
             LoadAzureProjects();
             AzureConnectionStatus.Text = "Priorities suggested from your work items changed in the last 90 days. Save to apply.";
             Changed();
         }
         catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
+    }
+
+    internal static async Task<bool> TrySuggestAzurePrioritiesAsync(IReadOnlyList<AzureProjectRow> projects,
+        Func<string, string, Task<int>> countRecent, Action commitCurrentProject)
+    {
+        var original = projects.Select(row => (Scope: new AzureProjectScope(row, row.Organization, row.Project), row.Priority)).ToArray();
+        var activity = new List<(AzureProjectScope Scope, int Count)>();
+        foreach (var (scope, _) in original)
+            activity.Add((scope, await countRecent(scope.Organization, scope.Project)));
+
+        commitCurrentProject();
+        if (projects.Count != original.Length || !projects.Zip(original).All(pair =>
+            pair.Second.Scope.Matches(pair.First, pair.First.Organization, pair.First.Project) && pair.First.Priority == pair.Second.Priority))
+            return false;
+
+        var ordered = activity.OrderByDescending(value => value.Count)
+            .ThenBy(value => value.Scope.Project, StringComparer.OrdinalIgnoreCase).ToArray();
+        for (var priority = 0; priority < ordered.Length; priority++)
+            ordered[priority].Scope.Row.ProjectNode["priority"] = priority;
+        return true;
     }
 
     private void ExportAzureProjects_Click(object sender, RoutedEventArgs e)
