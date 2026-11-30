@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -71,6 +72,23 @@ pub(crate) fn forced_refresh_pending() -> bool {
     FORCE_REQUESTED.load(Ordering::Acquire)
 }
 
+/// Quick Launch を開いたときに同期し直すまでの間隔。
+const OPEN_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// 直近の同期を始めた時刻。
+static LAST_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Quick Launch を開いたときに同期するか。表示の経路から呼ぶので時刻を比べるだけにする。
+pub(crate) fn refresh_due_on_open() -> bool {
+    is_due_on_open(*lock_recovering(&LAST_STARTED), Instant::now())
+}
+
+/// 一度も同期していなければ対象にしない。起動直後の同期は索引の構築完了後に
+/// 始まり、先に走らせると後から届く索引が古いキャッシュで上書きするため。
+fn is_due_on_open(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) >= OPEN_REFRESH_INTERVAL)
+}
+
 /// 「実行中」フラグを、正常終了でもパニックでも必ず下ろす RAII ガード。
 ///
 /// ワーカースレッドの末尾で `store(false)` するだけだと、途中のパニックで
@@ -132,6 +150,7 @@ pub fn refresh_async(settings: AzureDevOpsSettings, notify: HWND, message: u32) 
     let Some(running) = RunningFlag::acquire(&REFRESHING) else {
         return false;
     };
+    *lock_recovering(&LAST_STARTED) = Some(Instant::now());
     // 実行権を取れた同期だけが要求を引き取る
     let force = FORCE_REQUESTED.swap(false, Ordering::AcqRel);
     let notify = notify.0 as isize;
@@ -249,6 +268,17 @@ mod tests {
 
         // 2 回目以降も同じく使える (恒久的な機能停止にならない)
         assert_eq!(*super::lock_recovering(&mutex), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn opening_refreshes_only_after_the_interval_since_a_previous_sync() {
+        let now = std::time::Instant::now();
+        let interval = super::OPEN_REFRESH_INTERVAL;
+        let second = std::time::Duration::from_secs(1);
+
+        assert!(!super::is_due_on_open(None, now));
+        assert!(!super::is_due_on_open(Some(now), now + interval - second));
+        assert!(super::is_due_on_open(Some(now), now + interval));
     }
 
     #[test]

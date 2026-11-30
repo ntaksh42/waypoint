@@ -6,20 +6,20 @@ use crate::azure_devops::{
 };
 use crate::config::{AzureDevOpsProject, AzureDevOpsSettings};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CreationMenu {
     types: Vec<CreationType>,
     setup: Option<Entry>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct CreationType {
     key: String,
     choice: Entry,
     projects: Vec<CreationProject>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct CreationProject {
     scope: String,
     choice: Entry,

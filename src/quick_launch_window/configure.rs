@@ -141,18 +141,30 @@ pub fn configure_config_items(config: &Config, dynamic: &Menus) {
 /// メモリ上の候補を検索索引へ適用するだけにする。
 pub(crate) fn configure_azure(config: &Config, built: crate::quick_launch::AzureBuilt) {
     STATE.with(|state| {
-        let has_window = {
+        let redraw = {
             let mut state = state.borrow_mut();
-            state
+            if !state
                 .index
-                .install_azure(&config.settings.quick_launch, built);
+                .install_azure(&config.settings.quick_launch, built)
+            {
+                return;
+            }
             // Index の中身 (azure*) が変わったので、前回結果への絞り込み
             // 最適化 (`refined_search_term`) をそのまま使い回さない
             state.previous_query = None;
-            state.window.is_some()
+            // 描き直すとキャッシュ検索に戻るので、Live 検索の結果は残す
+            state.window.is_some() && !state.has_azure_live_results()
         };
-        if has_window {
-            update_results(state);
+        if !redraw {
+            return;
+        }
+        let edit = state.borrow().edit;
+        let query = edit.map(super::input::read_text).unwrap_or_default();
+        // Azure の候補が出ない検索モードは描き直さない
+        if crate::quick_launch::prefix_badge(&query).is_none()
+            || query.starts_with(crate::quick_launch::AZURE_DEVOPS_PREFIX)
+        {
+            super::alias_edit::refresh_keeping_selection(state);
         }
     });
 }
@@ -234,7 +246,7 @@ pub fn replace_browser_tabs(
             update_results(state);
         } else if in_normal_search || (has_window && refresh_aliases) {
             state.borrow_mut().previous_query = None;
-            super::alias_edit::refresh_alias_results(state);
+            super::alias_edit::refresh_keeping_selection(state);
         }
     });
 }

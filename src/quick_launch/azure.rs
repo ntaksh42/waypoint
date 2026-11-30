@@ -3,7 +3,7 @@
 use super::search::LowerKeys;
 use super::{AZURE_DEVOPS_PREFIX, Entry};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AzureIndexed {
     pub(crate) entry: Entry,
     /// `entry` の小文字化済みキャッシュ。`az pr` / `az pipeline` 等の

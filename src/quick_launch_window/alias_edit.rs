@@ -57,13 +57,13 @@ pub(super) fn check_live_results(window: HWND) {
             }
         }
         if changed {
-            refresh_alias_results(state);
+            refresh_keeping_selection(state);
         }
     });
 }
 
 /// 対象が更新されたときも、残っている行なら選択を維持する。
-pub(super) fn refresh_alias_results(state: &RefCell<State>) {
+pub(super) fn refresh_keeping_selection(state: &RefCell<State>) {
     let selected = super::input::selected_entry();
     super::search::update_results(state);
     let Some(selected) = selected else {
@@ -71,22 +71,24 @@ pub(super) fn refresh_alias_results(state: &RefCell<State>) {
     };
     let (list, row) = {
         let state = state.borrow();
-        let row = state.rows.iter().position(|row| {
-            let super::RowKind::Item(index) = *row else {
-                return false;
-            };
-            let Some(entry) = state.results.get(index) else {
-                return false;
-            };
-            use crate::quick_launch::Action::FocusBrowserTab;
-            match (&selected.action, &entry.action) {
-                (FocusBrowserTab(old), FocusBrowserTab(new)) => {
-                    old.source == new.source
-                        && old.browser == new.browser
-                        && old.tab_id == new.tab_id
-                }
-                _ => selected == *entry,
+        let position = |matches: &dyn Fn(&Entry) -> bool| {
+            state.rows.iter().position(|row| {
+                let super::RowKind::Item(index) = *row else {
+                    return false;
+                };
+                state.results.get(index).is_some_and(matches)
+            })
+        };
+        use crate::quick_launch::Action::FocusBrowserTab;
+        let row = position(&|entry| match (&selected.action, &entry.action) {
+            (FocusBrowserTab(old), FocusBrowserTab(new)) => {
+                old.source == new.source && old.browser == new.browser && old.tab_id == new.tab_id
             }
+            _ => selected == *entry,
+        })
+        // 状態などの表示内容が変わった候補は、開く先が同じものを選び直す
+        .or_else(|| {
+            position(&|entry| selected.action == entry.action && selected.path == entry.path)
         });
         (state.list, row)
     };

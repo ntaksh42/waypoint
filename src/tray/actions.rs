@@ -23,6 +23,10 @@ pub(crate) fn show_quick_launch(hwnd: HWND) {
     // 表示はキャッシュで済ませ、列挙中も入力と描画を止めない。
     // 完了通知で現在の検索語を再評価し、新しいウィンドウも拾う。
     refresh_dynamic(hwnd);
+    // Azure DevOps の同期も表示の後。完了通知で候補が変わったときだけ描き直す
+    if crate::azure_devops::refresh_due_on_open() {
+        refresh_azure_devops(hwnd);
+    }
 }
 
 /// Quick Launch の `Ctrl+Shift+Enter` で選択した候補を config の
