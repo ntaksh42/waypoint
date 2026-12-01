@@ -34,6 +34,27 @@ public class FolderImportWindowTests
         Assert.False(folder.ContainsKey("showBranch"));
     }
 
+    [Fact]
+    public void Importing_a_relative_folder_saves_absolute_paths()
+    {
+        var relative = $"waypoint-import-{Guid.NewGuid():N}";
+        var root = Path.GetFullPath(relative);
+        var child = Path.Combine(root, "Child");
+        Directory.CreateDirectory(child);
+        try
+        {
+            var items = FolderImportNode.Scan(relative, 1).ToItem()!["items"]!.AsArray();
+
+            Assert.Equal(root, items[0]!["path"]!.GetValue<string>());
+            Assert.Equal(child, items[1]!["path"]!.GetValue<string>());
+        }
+        finally
+        {
+            Directory.Delete(child);
+            Directory.Delete(root);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

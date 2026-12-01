@@ -76,7 +76,7 @@ public sealed class FolderImportNode(string name, string path) : INotifyProperty
     public static FolderImportNode Scan(string root, int depth)
     {
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) throw new InvalidDataException("The selected path is not a folder.");
-        return ScanNode(root, depth);
+        return ScanNode(System.IO.Path.GetFullPath(root), depth);
     }
 
     private static FolderImportNode ScanNode(string path, int remaining)
