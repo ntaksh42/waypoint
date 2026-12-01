@@ -52,7 +52,7 @@ struct Parsed {
 }
 
 /// ファイルごとの更新日時と読み取り結果。
-type ParsedCache = HashMap<PathBuf, (SystemTime, Option<Parsed>)>;
+type ParsedCache = HashMap<PathBuf, (SystemTime, Parsed)>;
 
 /// 更新日時が変わっていないファイルを読み直さないためのキャッシュ。
 /// 触るのは `refresh_async` のスレッドだけ (`RUNNING` で 1 本に絞っている)。
@@ -164,6 +164,7 @@ fn scan() -> Vec<Session> {
 
 /// 更新日時が前回と同じなら前回の結果を使い、変わっていれば `parse` で読み直す。
 /// 更新日時は列挙時に得たものを受け取る (ファイルごとの stat を避ける)。
+/// 一時的に読めないファイルは、更新日時が変わらなくても次回に読み直す。
 fn parse_cached(
     path: &Path,
     modified: SystemTime,
@@ -173,10 +174,10 @@ fn parse_cached(
 ) -> Option<Parsed> {
     let parsed = match previous.get(path) {
         Some((cached, parsed)) if *cached == modified => parsed.clone(),
-        _ => parse(path),
+        _ => parse(path)?,
     };
     next.insert(path.to_path_buf(), (modified, parsed.clone()));
-    parsed
+    Some(parsed)
 }
 
 /// `projects/<プロジェクト>/<id>.jsonl` と更新日時。サブエージェントの記録
@@ -350,6 +351,9 @@ pub fn age_label(modified: SystemTime, now: SystemTime) -> String {
         _ => format!("{}d ago", minutes / 1440),
     }
 }
+
+#[cfg(test)]
+mod retry_test;
 
 #[cfg(test)]
 mod tests {
