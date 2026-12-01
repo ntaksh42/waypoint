@@ -4,6 +4,7 @@
 //! API へ条件を渡さず、取得した結果をここで絞る。
 
 use super::AzureMeta;
+use crate::azure_devops::Candidate;
 
 /// `az wit` の状態属性。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,16 +63,36 @@ impl WorkItemFilter {
         let Some(meta) = meta else {
             return false;
         };
-        if self.mine && !meta.is_mine {
+        self.matches_fields(meta.is_mine, meta.work_item_type.as_deref(), || {
+            meta.is_closed()
+        })
+    }
+
+    /// 表示用の色やアイコンを取得せず、受け取った候補を直接絞る。
+    pub(crate) fn matches_candidate(&self, candidate: &Candidate) -> bool {
+        self.matches_fields(
+            candidate.is_mine,
+            candidate.work_item_type.as_deref(),
+            || AzureMeta::is_closed_status(candidate.kind, &candidate.status),
+        )
+    }
+
+    fn matches_fields(
+        &self,
+        is_mine: bool,
+        item_type: Option<&str>,
+        is_closed: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.mine && !is_mine {
             return false;
         }
-        if self.types != 0 && self.types & type_bit(meta.work_item_type.as_deref()) == 0 {
+        if self.types != 0 && self.types & type_bit(item_type) == 0 {
             return false;
         }
         match self.state {
             WorkItemState::All => true,
-            WorkItemState::Open => !meta.is_closed(),
-            WorkItemState::Closed => meta.is_closed(),
+            WorkItemState::Open => !is_closed(),
+            WorkItemState::Closed => is_closed(),
         }
     }
 }

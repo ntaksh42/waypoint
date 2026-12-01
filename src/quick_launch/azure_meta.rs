@@ -42,8 +42,11 @@ impl AzureMeta {
 
     /// 完了済みで、日常的には開かない候補か。行を薄く描き、順位を下げる。
     pub fn is_closed(&self) -> bool {
-        let status = self.status.as_str();
-        match self.kind {
+        Self::is_closed_status(self.kind, &self.status)
+    }
+
+    pub(super) fn is_closed_status(kind: Kind, status: &str) -> bool {
+        match kind {
             Kind::PullRequest => {
                 status.eq_ignore_ascii_case("completed") || status.eq_ignore_ascii_case("abandoned")
             }

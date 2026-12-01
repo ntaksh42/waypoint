@@ -10,7 +10,8 @@ use super::super::{MAX_LIST_RESULTS, RowKind, STATE, State, WM_QUICK_LAUNCH_AZUR
 use super::{
     LiveSearchKind, apply_live_results, invalidate_azure_live_searches, set_azure_empty_message,
 };
-use crate::quick_launch::Entry;
+use crate::azure_devops::Candidate;
+use crate::quick_launch::{Entry, WorkItemFilter};
 
 /// `az wit ` に入った。SQLite キャッシュ (バックグラウンド定期同期が
 /// 埋める「最近更新された Work Item」) だけをローカル検索する。API は
@@ -211,28 +212,10 @@ pub(in crate::quick_launch_window) fn handle_azure_work_item_results(reply_id: u
             return None;
         }
         state.azure_work_items_active = false;
-        let fetched_entries: Vec<Entry> = reply
-            .candidates
-            .into_iter()
-            .take(MAX_LIST_RESULTS)
-            .map(|candidate| Entry {
-                azure: Some(crate::quick_launch::AzureMeta::from_candidate(&candidate)),
-                name: candidate.name,
-                breadcrumb: candidate.detail,
-                path: candidate.url.clone(),
-                action: crate::quick_launch::Action::OpenUrl(candidate.url),
-                branch: None,
-            })
-            .collect();
-        state.index.merge_cached_work_items(&fetched_entries);
-        // 属性 (`mine` / `bug` 等) は API に渡さず、取得した結果をここで絞る。
-        // キャッシュには絞る前の全件を入れる (別の属性で引き直したときに使う)
         let filter = state.azure_work_item_filter;
-        let fetched = fetched_entries.len();
-        let filtered: Vec<Entry> = fetched_entries
-            .into_iter()
-            .filter(|entry| filter.matches(entry.azure.as_ref()))
-            .collect();
+        let fetched = reply.candidates.len();
+        let (cached, filtered) = select_live_entries(reply.candidates, filter);
+        state.index.merge_cached_work_items(&cached);
         let message = filtered_live_message(fetched, filtered.len(), reply.message);
         let (labels, rows, empty_message) =
             apply_live_results(&mut state, LiveSearchKind::WorkItems, filtered, message);
@@ -248,6 +231,38 @@ pub(in crate::quick_launch_window) fn handle_azure_work_item_results(reply_id: u
             populate_empty_message(list, empty_message.as_deref());
         }
     }
+}
+
+fn select_live_entries(
+    candidates: Vec<Candidate>,
+    filter: WorkItemFilter,
+) -> (Vec<Entry>, Vec<Entry>) {
+    let mut cached = Vec::new();
+    let mut shown = Vec::new();
+    // 取得した候補に属性を適用してから表示件数を制限する。
+    // キャッシュへ入れるのは絞り込み前の先頭分と、今回表示する候補だけ。
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        if index >= MAX_LIST_RESULTS && shown.len() >= MAX_LIST_RESULTS {
+            break;
+        }
+        let visible = shown.len() < MAX_LIST_RESULTS && filter.matches_candidate(&candidate);
+        if index >= MAX_LIST_RESULTS && !visible {
+            continue;
+        }
+        let entry = Entry {
+            azure: Some(crate::quick_launch::AzureMeta::from_candidate(&candidate)),
+            name: candidate.name,
+            breadcrumb: candidate.detail,
+            path: candidate.url.clone(),
+            action: crate::quick_launch::Action::OpenUrl(candidate.url),
+            branch: None,
+        };
+        if visible {
+            shown.push(entry.clone());
+        }
+        cached.push(entry);
+    }
+    (cached, shown)
 }
 
 /// 取得した結果が属性で全部落ちたときは、取得範囲の文言の前にその旨を足す。
@@ -296,5 +311,51 @@ pub(in crate::quick_launch_window) fn work_item_lookup_entry(query: &str) -> Ent
             query: format!("#{id}"),
         },
         branch: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::azure_devops::Kind;
+    use crate::quick_launch::{AzureCommand, azure_command};
+
+    #[test]
+    fn a_matching_work_item_beyond_the_display_limit_is_shown() {
+        let candidate = |id: usize, kind: &str| Candidate {
+            kind: Kind::WorkItem,
+            work_item_type: Some(kind.into()),
+            status: "Active".into(),
+            name: format!("#{id} {kind}"),
+            url: format!("https://example.com/{id}"),
+            detail: String::new(),
+            branch: None,
+            organization: "example".into(),
+            project: "sample".into(),
+            aliases: Vec::new(),
+            priority: 0,
+            is_mine: false,
+            is_author: false,
+            is_reviewer: false,
+            needs_my_review: false,
+            waiting_for_others: false,
+            is_draft: false,
+            ready_to_complete: false,
+            is_stale: false,
+        };
+        let target = candidate(MAX_LIST_RESULTS, "Bug");
+        let mut candidates = (0..MAX_LIST_RESULTS)
+            .map(|id| candidate(id, "Task"))
+            .collect::<Vec<_>>();
+        candidates.push(target.clone());
+        let Some((AzureCommand::WorkItems(filter), _)) = azure_command("az wit bug report") else {
+            panic!("a work item filter should be parsed");
+        };
+
+        let (cached, shown) = select_live_entries(candidates, filter);
+
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].path, target.url);
+        assert_eq!(cached.len(), MAX_LIST_RESULTS + 1);
     }
 }
