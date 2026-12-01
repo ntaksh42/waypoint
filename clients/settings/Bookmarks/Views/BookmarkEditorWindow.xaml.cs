@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using Waypoint.Settings.Bookmarks.ViewModels;
@@ -40,7 +41,7 @@ internal sealed partial class BookmarkEditorWindow : Window
         if (e.EditAction != DataGridEditAction.Commit || e.Row.Item is not RowViewModel row || e.EditingElement is not TextBox box)
             return;
 
-        var isTitleColumn = e.Column.DisplayIndex == 0;
+        if (ColumnEditsTitle(e.Column) is not { } isTitleColumn) return;
         var text = box.Text;
         if (!_viewModel.TryValidateEdit(isTitleColumn, text))
         {
@@ -52,6 +53,13 @@ internal sealed partial class BookmarkEditorWindow : Window
         await Task.Yield();
         await _viewModel.CommitEditAsync(row, isTitleColumn, text);
     }
+
+    internal static bool? ColumnEditsTitle(DataGridColumn column) => column switch
+    {
+        DataGridBoundColumn { Binding: Binding { Path.Path: nameof(RowViewModel.Title) } } => true,
+        DataGridBoundColumn { Binding: Binding { Path.Path: nameof(RowViewModel.Url) } } => false,
+        _ => null,
+    };
 
     // ---- 一覧からのドラッグ ----
 
