@@ -43,7 +43,7 @@ pub(super) fn poll(window: HWND) {
     if alias_edit::is_active() || super::action_menu::is_active() {
         return;
     }
-    let (closed, waiting) = STATE.with(|state| {
+    let (closed, waiting, redraw) = STATE.with(|state| {
         let mut state = state.borrow_mut();
         let mut closed = Vec::new();
         state.pending_window_closes.retain(|&hwnd| {
@@ -59,14 +59,18 @@ pub(super) fn poll(window: HWND) {
         if !closed.is_empty() {
             state.previous_query = None;
         }
-        (closed, !state.pending_window_closes.is_empty())
+        (
+            closed,
+            !state.pending_window_closes.is_empty(),
+            !state.has_azure_live_results(),
+        )
     });
     if !waiting {
         unsafe {
             let _ = KillTimer(Some(window), CLOSE_WINDOW_TIMER);
         }
     }
-    if closed.is_empty() {
+    if closed.is_empty() || !redraw {
         return;
     }
 

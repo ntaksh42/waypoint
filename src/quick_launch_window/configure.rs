@@ -58,7 +58,7 @@ pub fn configure_settings(config: &Config, dynamic: &Menus) {
 /// 候補と Recent/Frequent は現在の値で組み直す (0.001ms 程度の軽量処理)。
 pub fn install_index(mut index: Index, config: &Config, dynamic: &Menus) {
     STATE.with(|state| {
-        let has_window = {
+        let redraw = {
             let mut state = state.borrow_mut();
             index.refresh_config_items(config, dynamic);
             let tabs = state.browser_tabs.clone();
@@ -75,9 +75,10 @@ pub fn install_index(mut index: Index, config: &Config, dynamic: &Menus) {
             }
             state.index = index;
             state.previous_query = None;
-            state.window.is_some()
+            // 構築完了までに始めた Live 検索は、そのまま結果を待つ。
+            state.window.is_some() && !state.has_azure_live_results()
         };
-        if has_window {
+        if redraw {
             update_results(state);
         }
     });
@@ -93,7 +94,7 @@ pub fn install_index(mut index: Index, config: &Config, dynamic: &Menus) {
 /// 道連れで再実行されて重い (実測)。
 pub fn configure_dynamic(config: &Config, dynamic: &Menus) {
     STATE.with(|state| {
-        let has_window = {
+        let redraw = {
             let mut state = state.borrow_mut();
             // タブは `refresh_dynamic` で消えない。別経路 (`replace_browser_tabs`) で更新する
             state.index.refresh_dynamic(config, dynamic);
@@ -101,9 +102,9 @@ pub fn configure_dynamic(config: &Config, dynamic: &Menus) {
             // Index の中身 (entries/windows) が変わったので、前回結果への
             // 絞り込み最適化 (`refined_search_term`) をそのまま使い回さない
             state.previous_query = None;
-            state.window.is_some()
+            state.window.is_some() && !state.has_azure_live_results()
         };
-        if has_window {
+        if redraw {
             update_results(state);
         }
     });
@@ -122,15 +123,15 @@ pub fn configure_dynamic(config: &Config, dynamic: &Menus) {
 /// (include_apps など) 自体が変わり得るので、全体を組み直す必要がある。
 pub fn configure_config_items(config: &Config, dynamic: &Menus) {
     STATE.with(|state| {
-        let has_window = {
+        let redraw = {
             let mut state = state.borrow_mut();
             state.index.refresh_config_items(config, dynamic);
             // Index の中身 (entries) が変わったので、前回結果への絞り込み
             // 最適化 (`refined_search_term`) をそのまま使い回さない
             state.previous_query = None;
-            state.window.is_some()
+            state.window.is_some() && !state.has_azure_live_results()
         };
-        if has_window {
+        if redraw {
             update_results(state);
         }
     });
