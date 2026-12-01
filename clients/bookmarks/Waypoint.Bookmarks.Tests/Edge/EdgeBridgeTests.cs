@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text.Json;
 using Waypoint.Bookmarks.Core.Diagnostics;
@@ -9,6 +10,89 @@ namespace Waypoint.Bookmarks.Tests.Edge;
 
 public class EdgeBridgeTests
 {
+    [Fact]
+    public async Task A_snapshot_reply_from_a_previous_editor_is_ignored()
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var previous = new EdgeBridge(NullLog.Instance, name);
+        JsonElement previousRequestId;
+        using (var stopPrevious = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token))
+        {
+            var running = previous.RunAsync(stopPrevious.Token);
+            try
+            {
+                using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(timeout.Token);
+                Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+                var pending = previous.RequestSnapshotAsync(timeout.Token);
+                previousRequestId = await ReadRequestId(client);
+                stopPrevious.Cancel();
+                await Assert.ThrowsAsync<IOException>(() => pending);
+            }
+            finally
+            {
+                stopPrevious.Cancel();
+                await running;
+            }
+        }
+
+        var current = new EdgeBridge(NullLog.Instance, name);
+        var initial = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var titles = new ConcurrentQueue<string>();
+        current.SnapshotReceived += snapshot =>
+        {
+            titles.Enqueue(Assert.Single(snapshot.Tree.Roots).Title);
+            initial.TrySetResult();
+        };
+        var runningCurrent = current.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+            await SendSnapshot(client, "Initial", null);
+            await initial.Task.WaitAsync(timeout.Token);
+
+            var pending = current.RequestSnapshotAsync(timeout.Token);
+            var currentId = await ReadRequestId(client);
+            await SendSnapshot(client, "Previous reply", previousRequestId);
+            await SendSnapshot(client, "Current reply", currentId);
+
+            var snapshot = await pending;
+            Assert.Equal("Current reply", Assert.Single(snapshot.Tree.Roots).Title);
+            Assert.Equal(new[] { "Initial", "Current reply" }, titles.ToArray());
+
+            var create = current.CreateAsync("1", "Example", "https://example.test", null);
+            var createId = await ReadRequestId(client);
+            await SendResult(client, previousRequestId, "previous-id");
+            await SendResult(client, createId, "created-id");
+            Assert.Equal("created-id", await create);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await runningCurrent;
+        }
+
+        async Task<JsonElement> ReadRequestId(Stream pipe)
+        {
+            var bytes = await Framing.ReadFrameAsync(pipe, timeout.Token);
+            using var request = JsonDocument.Parse(bytes!);
+            return request.RootElement.GetProperty("reqId").Clone();
+        }
+
+        Task SendSnapshot(Stream pipe, string title, JsonElement? id) => Framing.WriteFrameAsync(pipe,
+            JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "snapshot", reqId = id, correlatesSnapshots = true,
+                tree = new[] { new { id = "1", title } },
+            }), timeout.Token);
+
+        Task SendResult(Stream pipe, JsonElement requestId, string id) => Framing.WriteFrameAsync(pipe,
+            JsonSerializer.SerializeToUtf8Bytes(new { type = "result", reqId = requestId, ok = true, id }), timeout.Token);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("{}")]
@@ -124,13 +208,13 @@ public class EdgeBridgeTests
             using var request = JsonDocument.Parse(bytes!);
             Assert.Equal("requestSnapshot", request.RootElement.GetProperty("type").GetString());
             if (correlatesSnapshots) await SendSnapshot("independent update");
-            var requestId = request.RootElement.GetProperty("reqId").GetInt32();
+            var requestId = request.RootElement.GetProperty("reqId").GetString();
             await SendSnapshot("requested", correlatesSnapshots ? requestId : null);
 
             var result = await refresh;
             Assert.Equal("requested", Assert.Single(result.Tree.Roots).Title);
 
-            Task SendSnapshot(string title, int? id = null)
+            Task SendSnapshot(string title, string? id = null)
             {
                 var snapshot = new Dictionary<string, object>
                 {
@@ -138,7 +222,7 @@ public class EdgeBridgeTests
                     ["tree"] = new[] { new { id = "1", title, parentId = "0" } },
                     ["correlatesSnapshots"] = correlatesSnapshots,
                 };
-                if (id is int value) snapshot["reqId"] = value;
+                if (id is not null) snapshot["reqId"] = id;
                 return Framing.WriteFrameAsync(client, JsonSerializer.SerializeToUtf8Bytes(snapshot), timeout.Token);
             }
         }

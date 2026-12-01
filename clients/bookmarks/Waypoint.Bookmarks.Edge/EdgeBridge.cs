@@ -18,11 +18,10 @@ public sealed class EdgeBridge : IBookmarkConnection
 
     private readonly ILog _log;
     private readonly string _pipeName;
-    private readonly Dictionary<int, TaskCompletionSource<JsonElement>> _pending = new();
-    private readonly Dictionary<int, TaskCompletionSource<BookmarkSnapshot>> _snapshotRequests = new();
+    private readonly Dictionary<string, TaskCompletionSource<JsonElement>> _pending = new();
+    private readonly Dictionary<string, TaskCompletionSource<BookmarkSnapshot>> _snapshotRequests = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private NamedPipeServerStream? _current;
-    private int _nextRequestId;
     private int _commandCount;
     private bool _correlatesSnapshots;
 
@@ -74,7 +73,7 @@ public sealed class EdgeBridge : IBookmarkConnection
     public async Task<BookmarkSnapshot> RequestSnapshotAsync(CancellationToken ct = default)
     {
         var pipe = _current ?? throw new IOException("Edge is disconnected.");
-        var requestId = Interlocked.Increment(ref _nextRequestId);
+        var requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<BookmarkSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var correlated = _correlatesSnapshots;
         // 更新前の拡張は reqId を返さないため、要求を送った後に届く一覧を受け取る。
@@ -139,7 +138,7 @@ public sealed class EdgeBridge : IBookmarkConnection
     private async Task<JsonElement> CommandAsync(NamedPipeServerStream pipe, string op, object args)
     {
         if (!ReferenceEquals(pipe, _current)) throw new IOException("The bookmark connection changed.");
-        var requestId = Interlocked.Increment(ref _nextRequestId);
+        var requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_pending) _pending[requestId] = completion;
         try
@@ -184,20 +183,27 @@ public sealed class EdgeBridge : IBookmarkConnection
                     _log.Error("Ignored an invalid bookmark snapshot.");
                     return;
                 }
+                TaskCompletionSource<BookmarkSnapshot>? waiting = null;
+                // ホストは編集画面の再起動をまたぐため、現在の要求に対応しない応答は捨てる。
+                if (message.TryGetProperty("reqId", out var id) && id.ValueKind != JsonValueKind.Null)
+                {
+                    if (id.ValueKind != JsonValueKind.String || id.GetString() is not { } snapshotId) return;
+                    lock (_snapshotRequests)
+                    {
+                        if (!_snapshotRequests.Remove(snapshotId, out waiting)) return;
+                    }
+                }
                 LatestSnapshot = snapshot;
                 _correlatesSnapshots = message.TryGetProperty("correlatesSnapshots", out var capability)
                     && capability.ValueKind == JsonValueKind.True;
                 _log.Info($"snapshot: roots={snapshot.Tree.Roots.Count}");
                 SnapshotReceived?.Invoke(snapshot);
-                if (TryReadRequestId(message, out var snapshotId))
-                {
-                    lock (_snapshotRequests)
-                        if (_snapshotRequests.Remove(snapshotId, out var waiting)) waiting.TrySetResult(snapshot);
-                }
+                waiting?.TrySetResult(snapshot);
                 break;
 
             case "result":
-                if (!TryReadRequestId(message, out var requestId) || !message.TryGetProperty("ok", out var ok)
+                if (!message.TryGetProperty("reqId", out var resultId) || resultId.ValueKind != JsonValueKind.String
+                    || resultId.GetString() is not { } requestId || !message.TryGetProperty("ok", out var ok)
                     || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     return;
                 TaskCompletionSource<JsonElement>? completion;
@@ -209,13 +215,6 @@ public sealed class EdgeBridge : IBookmarkConnection
                         ? error.GetString() : "失敗しました"));
                 break;
         }
-    }
-
-    private static bool TryReadRequestId(JsonElement message, out int requestId)
-    {
-        requestId = default;
-        return message.TryGetProperty("reqId", out var id) && id.ValueKind == JsonValueKind.Number
-            && id.TryGetInt32(out requestId);
     }
 
     private static BookmarkSnapshot? ReadSnapshot(JsonElement roots)
