@@ -108,7 +108,9 @@ fn only_http_urls_are_treated_as_web_urls() {
 
 #[test]
 fn activating_window_with_modal_dialog_focuses_dialog() {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetActiveWindow};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        EnableWindow, GetActiveWindow, SetActiveWindow,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{SW_SHOW, WS_OVERLAPPEDWINDOW};
     unsafe {
         let create = |title: &str, owner| {
@@ -135,9 +137,10 @@ fn activating_window_with_modal_dialog_focuses_dialog() {
         let _ = EnableWindow(main, false);
         let _ = ShowWindow(dialog, SW_SHOW);
         let _ = ShowWindow(launcher, SW_SHOW);
-        activate_window(main);
-        // CI は前面化権限を持たないため、同じスレッド内のアクティブ窓を確認する。
-        // 実際の最前面判定は window_switch_test の対話テストで行う。
+        // スレッド内のアクティブ窓だけを切り替え、前面化権限を必要としないようにする。
+        super::activate_window_with(main, |target| {
+            let _ = SetActiveWindow(target);
+        });
         let active = GetActiveWindow();
         let _ = DestroyWindow(launcher);
         let _ = DestroyWindow(dialog);

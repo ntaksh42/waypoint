@@ -131,7 +131,10 @@ fn selecting_window_transfers_activation_directly_to_target() {
         let _ = SetActiveWindow(launcher);
         assert_eq!(GetActiveWindow(), launcher);
         NEXT_ACTIVE.with(|next| next.set(None));
-        super::super::input::queue_selected();
+        // 実際の最前面は対話テストに任せ、ここではスレッド内で切り替える順序を確かめる。
+        super::super::input::queue(None, |focused| {
+            let _ = SetActiveWindow(focused);
+        });
         let next = NEXT_ACTIVE.with(|next| next.get());
         let active = GetActiveWindow();
         let _ = DestroyWindow(launcher);

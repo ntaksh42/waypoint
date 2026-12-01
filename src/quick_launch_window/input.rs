@@ -177,15 +177,15 @@ pub(super) fn entry_at_row(state: &super::State, row: usize) -> Option<Entry> {
 }
 
 pub(super) fn queue_selected() {
-    queue(None);
+    queue(None, crate::shell::activate_window);
 }
 
 /// 選択中の候補を、action を差し替えて実行する (操作一覧、FR-9.33)。
 pub(super) fn queue_selected_as(action: Action) {
-    queue(Some(action));
+    queue(Some(action), crate::shell::activate_window);
 }
 
-fn queue(replacement: Option<Action>) {
+pub(super) fn queue(replacement: Option<Action>, activate_window: impl FnOnce(HWND)) {
     // LB_GETCURSEL は SendMessageW。借用の外で読んでおく
     let list = STATE.with(|state| state.borrow().list);
     let selected = current_selection(list);
@@ -258,7 +258,7 @@ fn queue(replacement: Option<Action>) {
             // 隠すと元のアプリが再び前面になる。検索窓が前面化権限を
             // 持つ間に対象へ渡し、通知待ちの間に権限を失わないようにする。
             if let Some(target) = focus_target {
-                crate::shell::activate_window(target);
+                activate_window(target);
             }
             hide_window(window, owner);
         }

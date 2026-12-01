@@ -82,6 +82,12 @@ pub fn open(path: &str, mode: OpenMode, origin: Option<HWND>) -> std::io::Result
 /// Quick Launch / トレイメニューの選択はユーザー入力に由来するため、
 /// 通常の `SetForegroundWindow` の前面化条件を満たす。
 pub fn activate_window(hwnd: HWND) {
+    activate_window_with(hwnd, |target| unsafe {
+        let _ = SetForegroundWindow(target);
+    });
+}
+
+fn activate_window_with(hwnd: HWND, activate: impl FnOnce(HWND)) {
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
@@ -96,7 +102,7 @@ pub fn activate_window(hwnd: HWND) {
             }
             target = popup;
         }
-        let _ = SetForegroundWindow(target);
+        activate(target);
     }
 }
 
