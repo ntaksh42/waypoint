@@ -215,6 +215,8 @@ fn remove_keyboard_hook() {
             let _ = UnhookWindowsHookEx(HHOOK(raw as *mut _));
         }
     }
+    // 張り直すまでのキー解放は受け取れないため、消費の記録を持ち越さない。
+    SWALLOWED.with(|slot| slot.set(0));
 }
 
 /// 横取り対象の打鍵だけを消費する。マウスフックと同様、ここでは判定のみ
@@ -378,6 +380,16 @@ mod tests {
     fn held_fallback_key_only_triggers_on_the_first_keydown() {
         assert!(!is_repeat_key(0, b'W' as u32));
         assert!(is_repeat_key(b'W' as u32, b'W' as u32));
+    }
+
+    #[test]
+    fn removing_a_hook_discards_a_key_that_was_swallowed_by_that_hook() {
+        use super::{SWALLOWED, remove_keyboard_hook};
+
+        SWALLOWED.with(|slot| slot.set(b'W' as u32));
+        remove_keyboard_hook();
+
+        assert_eq!(SWALLOWED.with(|slot| slot.get()), 0);
     }
 
     #[test]
