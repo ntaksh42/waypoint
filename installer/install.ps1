@@ -8,7 +8,7 @@
   落とす手間を省くためのもの。
 
 .PARAMETER Silent
-  msiexec を /qn (無人・UI 非表示) で実行する。
+  msiexec を UI 非表示で実行し、自動再起動を抑止する。
 
 .EXAMPLE
   irm https://raw.githubusercontent.com/ntaksh42/waypoint/main/installer/install.ps1 | iex
@@ -44,11 +44,15 @@ Get-Process waypoint, waypoint-settings -ErrorAction SilentlyContinue | ForEach-
 }
 
 $msiArgs = @('/i', "`"$msiPath`"")
-if ($Silent) { $msiArgs += '/qn' }
+if ($Silent) { $msiArgs += @('/qn', '/norestart') }
 
 Write-Host "msiexec $($msiArgs -join ' ')"
 $proc = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
-if ($proc.ExitCode -ne 0) { throw "msiexec がエラーで終了しました (exit code $($proc.ExitCode))" }
 
 Write-Host ""
-Write-Host "インストール完了: $($release.tag_name)" -ForegroundColor Green
+switch ($proc.ExitCode) {
+    0 { Write-Host "インストール完了: $($release.tag_name)" -ForegroundColor Green }
+    1641 { Write-Warning "インストールは成功しました ($($release.tag_name))。Windows の再起動が始まりました。" }
+    3010 { Write-Warning "インストールは成功しました ($($release.tag_name))。変更を適用するには Windows を再起動してください。" }
+    default { throw "msiexec がエラーで終了しました (exit code $($proc.ExitCode))" }
+}
