@@ -5,6 +5,36 @@ namespace Waypoint.Bookmarks.Tests.ViewModels;
 public class ConfigStoreTests
 {
     [Fact]
+    public void Saving_reports_when_shared_settings_could_not_be_written_and_can_be_retried()
+    {
+        var root = Directory.CreateTempSubdirectory("waypoint-settings-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "config.json");
+            var shared = Path.Combine(root.FullName, "shared.json");
+            File.WriteAllText(path, "{}");
+            File.WriteAllText(shared, """{"quickLaunch":{"visibleResults":12}}""");
+            var store = new ConfigStore(path);
+            store.Load();
+            using (File.Open(shared, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert.True(store.Save(store.ReadDiskVersion()));
+                store.Settings["quickLaunch"]!["visibleResults"] = 22;
+                Assert.False(store.Save(store.ReadDiskVersion()));
+                Assert.Contains("12", File.ReadAllText(shared), StringComparison.Ordinal);
+            }
+
+            Assert.False(store.ChangedOnDisk(store.ReadDiskVersion()));
+            Assert.True(store.Save(store.ReadDiskVersion()));
+            Assert.Contains("22", File.ReadAllText(shared), StringComparison.Ordinal);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void An_external_change_to_shared_settings_is_detected_and_preserved()
     {
         var root = Directory.CreateTempSubdirectory("waypoint-settings-");

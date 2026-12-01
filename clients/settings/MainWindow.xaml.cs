@@ -309,7 +309,8 @@ public partial class MainWindow : Window
                     "Saving now overwrites those changes. Close and reopen Settings to keep them.\n\nOverwrite anyway?",
                     "Waypoint", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return false;
-            _store.Save(diskVersion);
+            if (!_store.Save(diskVersion))
+                throw new IOException("Waypoint saved config.json. It could not update shared.json. Save again to retry.");
             _dirty = false;
             StatusText.Text = "Saved and reloaded.";
             return true;

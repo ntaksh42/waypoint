@@ -69,11 +69,12 @@ public sealed class ConfigStore
         catch (JsonException) { return null; }
     }
 
-    internal void Save(DiskVersion expectedVersion)
+    internal bool Save(DiskVersion expectedVersion)
     {
         EnsureShape();
         var options = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         var text = Root.ToJsonString(options);
+        var sharedSaved = JsonNode.DeepEquals(TryParseObject(expectedVersion.SharedSettingsText), Settings);
         using var mutex = new Mutex(false, WriteMutexName);
         try
         {
@@ -87,21 +88,28 @@ public sealed class ConfigStore
                 throw new IOException("The configuration changed again before saving. Review the latest version and try again.");
             WriteAtomic(ConfigPath, text);
             _diskVersion = expectedVersion with { ConfigText = text };
-            try
+            if (!sharedSaved)
             {
-                var sharedText = Root["settings"]!.ToJsonString(options);
-                WriteAtomic(SharedSettingsPath, sharedText);
-                _diskVersion = new(text, sharedText);
+                try
+                {
+                    var sharedText = Settings.ToJsonString(options);
+                    WriteAtomic(SharedSettingsPath, sharedText);
+                    _diskVersion = new(text, sharedText);
+                    sharedSaved = true;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
-            catch (IOException) { }
         }
         finally
         {
             mutex.ReleaseMutex();
         }
-        if (!_notifyTray) return;
-        var tray = FindWindow("WaypointMessageWindow", null);
-        if (tray != 0) _ = PostMessage(tray, WmReloadConfig, 0, 0);
+        if (_notifyTray)
+        {
+            var tray = FindWindow("WaypointMessageWindow", null);
+            if (tray != 0) _ = PostMessage(tray, WmReloadConfig, 0, 0);
+        }
+        return sharedSaved;
     }
 
     internal DiskVersion ReadDiskVersion() =>
