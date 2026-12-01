@@ -272,43 +272,41 @@ pub(super) fn start_azure_live_search_for_query(
 /// 集約バッファを先に置いてから各 start を呼ぶ。start 側はこのバッファの
 /// 有無で「他種別を潰さない」「進捗文言を共通化する」を切り替える。
 pub(super) fn start_azure_combined_live_search(state: &RefCell<State>, query: &str) -> bool {
-    {
-        let mut state = state.borrow_mut();
-        invalidate_azure_live_searches(&mut state);
-        state.results.clear();
-        state.highlight_term.clear();
-        state.azure_live_combined = Some(CombinedLiveSearch::new(3));
-    }
-    let started = [
-        start_azure_pull_request_live_search(
-            state,
-            crate::quick_launch::PullRequestFilter {
-                status: crate::azure_devops::PullRequestStatus::Active,
-                status_explicit: false,
-                mine: false,
-                author: false,
-                reviewer: false,
-                needs_review: false,
-                waiting: false,
-                draft: false,
-                ready: false,
-                stale: false,
-            },
-            query,
-        ),
-        start_azure_work_item_live_search(state, Default::default(), query),
-        start_azure_pipeline_live_search(state, crate::quick_launch::PipelineFilter::All, query),
-    ];
-    let launched = started.iter().filter(|started| **started).count();
-    let mut state_ref = state.borrow_mut();
-    if launched == 0 {
-        // 全種が gate に弾かれた / 設定無効。集約は残さない
-        state_ref.azure_live_combined = None;
+    let enabled = {
+        let state = state.borrow();
+        if state.azure_live_combined.is_some() || state.window.is_none() || state.list.is_none() {
+            return false;
+        }
+        state.azure_devops.enabled
+    };
+    if !enabled {
+        set_azure_empty_message("Azure DevOps search is disabled in Settings.");
         return false;
     }
+
+    // gate が全種を拒否する場合は、それまでの候補と検索状態を残す。
+    state.borrow_mut().azure_live_combined = Some(CombinedLiveSearch::new(3));
+    let pull_requests = start_azure_pull_request_live_search(state, Default::default(), query);
+    let work_items = start_azure_work_item_live_search(state, Default::default(), query);
+    let pipelines =
+        start_azure_pipeline_live_search(state, crate::quick_launch::PipelineFilter::All, query);
+    let launched = usize::from(pull_requests) + usize::from(work_items) + usize::from(pipelines);
+
+    let mut state = state.borrow_mut();
+    if launched == 0 {
+        state.azure_live_combined = None;
+        return false;
+    }
+    // 開始できた種別の応答だけを、この横断検索に含める。
+    state.azure_pull_requests_live_active = pull_requests;
+    state.azure_work_items_active = work_items;
+    state.azure_pipelines_live_active = pipelines;
+    state.azure_live_shown = false;
+    state.results.clear();
+    state.highlight_term.clear();
     // 投げられなかった種別の分だけ待ち数を減らす (減らさないと
     // 「Searching…」のまま最後の応答で確定しない)
-    if let Some(combined) = state_ref.azure_live_combined.as_mut() {
+    if let Some(combined) = state.azure_live_combined.as_mut() {
         combined.pending = launched;
     }
     true
@@ -330,4 +328,72 @@ pub(super) fn invalidate_azure_live_searches(state: &mut State) {
     state.azure_pull_requests_live_active = false;
     state.azure_pipelines_live_active = false;
     state.azure_live_combined = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quick_launch::{Action, PipelineFilter, PullRequestFilter, WorkItemFilter};
+    use windows::Win32::Foundation::HWND;
+
+    #[test]
+    fn repeating_combined_live_search_keeps_existing_results_and_pending_replies() {
+        let query = "report";
+        let now = Instant::now();
+        let mut kept = Vec::new();
+        for completed in [false, true] {
+            let existing = Entry {
+                name: "Existing result".into(),
+                breadcrumb: String::new(),
+                path: "https://example.com/".into(),
+                action: Action::OpenUrl("https://example.com/".into()),
+                branch: None,
+                azure: None,
+            };
+            let mut state = State {
+                window: Some(HWND::default()),
+                list: Some(HWND::default()),
+                azure_live_combined: (!completed).then(|| CombinedLiveSearch::new(2)),
+                azure_work_items_active: !completed,
+                azure_pipelines_live_active: !completed,
+                azure_live_shown: true,
+                results: vec![existing.clone()],
+                ..State::default()
+            };
+            state.azure_devops.enabled = true;
+            let filters = [
+                (
+                    LiveSearchKind::PullRequests,
+                    format!("pr:{:?}:{query}", PullRequestFilter::default().for_live()),
+                ),
+                (
+                    LiveSearchKind::WorkItems,
+                    format!("wit:{:?}:{query}", WorkItemFilter::default()),
+                ),
+                (
+                    LiveSearchKind::Pipelines,
+                    format!("pipeline:{:?}:{query}", PipelineFilter::All),
+                ),
+            ];
+            for (kind, key) in filters {
+                assert!(state.azure_live_search_gate.try_start(kind, &key, now));
+                if completed {
+                    state.azure_live_search_gate.finish(kind, now);
+                }
+            }
+            let state = RefCell::new(state);
+
+            assert!(!start_azure_combined_live_search(&state, query));
+
+            let state = state.borrow();
+            kept.push(
+                state.results == [existing]
+                    && state.azure_live_shown
+                    && state.azure_live_combined.is_some() != completed
+                    && state.azure_work_items_active != completed
+                    && state.azure_pipelines_live_active != completed,
+            );
+        }
+        assert_eq!(kept, [true, true]);
+    }
 }
