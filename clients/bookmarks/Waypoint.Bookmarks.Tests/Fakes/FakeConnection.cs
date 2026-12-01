@@ -13,6 +13,7 @@ internal sealed class FakeConnection : IBookmarkConnection
     public BookmarkSnapshot? LatestSnapshot { get; private set; }
     public int CommandCount { get; private set; }
     public Func<int, bool>? PublishAfterWrite { get; set; }
+    public Func<CancellationToken, Task<BookmarkSnapshot>>? SnapshotRequest { get; set; }
 
     public event Action<bool>? ConnectionChanged;
     public event Action<BookmarkSnapshot>? SnapshotReceived;
@@ -41,6 +42,7 @@ internal sealed class FakeConnection : IBookmarkConnection
 
     public Task<BookmarkSnapshot> RequestSnapshotAsync(CancellationToken ct = default)
     {
+        if (SnapshotRequest is { } request) return request(ct);
         Publish();
         return Task.FromResult(LatestSnapshot!);
     }

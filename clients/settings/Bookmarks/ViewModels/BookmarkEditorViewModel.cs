@@ -383,14 +383,16 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
 
     private async Task RefreshSnapshotAsync()
     {
+        var epoch = _connectionEpoch;
         using var timeout = new System.Threading.CancellationTokenSource(_snapshotWait);
         try
         {
             var received = await _connection.RequestSnapshotAsync(timeout.Token);
-            OnSnapshot(_connection.LatestSnapshot ?? received);
+            if (_connectionEpoch == epoch) OnSnapshot(_connection.LatestSnapshot ?? received);
         }
         catch (Exception e)
         {
+            if (_connectionEpoch != epoch) return;
             _hasConnectionSnapshot = false;
             UpdateStatus();
             OnEditabilityChanged();
