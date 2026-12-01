@@ -33,37 +33,41 @@ pub(crate) fn show_quick_launch(hwnd: HWND) {
 /// ルートメニュー末尾へ追加保存する。同じパスが既にあれば何もしない
 /// (`Config::add_item_if_new`)。保存後はトレイメニューと Quick Launch の
 /// 検索インデックスを組み直し、その場で見えるようにする。
-pub(crate) fn add_entry_to_favorites(entry: quick_launch::Entry) {
+pub(crate) fn add_entry_to_favorites(hwnd: HWND, entry: quick_launch::Entry) {
     let Some(item) = entry.to_item() else {
         return;
     };
-    let dynamic = with_state(|s| {
+    let saved = with_state(|s| -> std::io::Result<_> {
         let mut state = s.borrow_mut();
-        let state = state.as_mut()?;
-        let saved = crate::config::config_path()
-            .ok_or_else(|| std::io::Error::other("APPDATA is not available"))
-            .and_then(|path| crate::config::save_favorite(&path, item));
-        let config = match saved {
-            Ok(config) => config?,
-            Err(e) => {
-                crate::panic_log::record(&format!("failed to save added favorite: {e}"));
-                return None;
-            }
+        let Some(state) = state.as_mut() else {
+            return Ok(None);
+        };
+        let path = crate::config::config_path()
+            .ok_or_else(|| std::io::Error::other("APPDATA is not available"))?;
+        let Some(config) = crate::config::save_favorite(&path, item)? else {
+            return Ok(None);
         };
         state.config.items = config.items;
         state.config.variables = config.variables;
-        Some(state.dynamic.clone())
+        Ok(Some(state.dynamic.clone()))
     });
-    if let Some(dynamic) = dynamic {
-        with_state(|s| {
-            let state = s.borrow();
-            if let Some(state) = state.as_ref() {
-                // 増えたのは config の項目 1 件だけ。フル `configure` にすると
-                // スタートメニューの再スキャンが道連れになる
-                quick_launch_window::configure_config_items(&state.config, &dynamic);
-            }
-        });
-    }
+    let dynamic = match saved {
+        Ok(Some(dynamic)) => dynamic,
+        Ok(None) => return,
+        Err(error) => {
+            crate::panic_log::record(&format!("failed to save added favorite: {error}"));
+            super::notifications::show_favorite_save_failure(hwnd, error.kind());
+            return;
+        }
+    };
+    with_state(|s| {
+        let state = s.borrow();
+        if let Some(state) = state.as_ref() {
+            // 増えたのは config の項目 1 件だけ。フル `configure` にすると
+            // スタートメニューの再スキャンが道連れになる
+            quick_launch_window::configure_config_items(&state.config, &dynamic);
+        }
+    });
 }
 
 /// メニューが閉じた後に列挙し、次回表示用キャッシュを入れ替える。

@@ -16,6 +16,15 @@ pub(super) fn show_pruned_items(hwnd: HWND, message: &str) {
     show(hwnd, NIIF_WARNING, "Missing items removed", message);
 }
 
+pub(super) fn show_favorite_save_failure(hwnd: HWND, kind: std::io::ErrorKind) {
+    let message = if kind == std::io::ErrorKind::TimedOut {
+        "Settings are being saved. Try adding the favorite again."
+    } else {
+        "Waypoint could not save the favorite to its configuration file."
+    };
+    show(hwnd, NIIF_WARNING, "Favorite not saved", message);
+}
+
 fn show(hwnd: HWND, level: NOTIFY_ICON_INFOTIP_FLAGS, title: &str, message: &str) {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,

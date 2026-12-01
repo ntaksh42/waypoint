@@ -171,7 +171,7 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_QUICK_LAUNCH_ADD_TO_FAVORITES => {
             if let Some(entry) = quick_launch_window::take_pending_add() {
-                add_entry_to_favorites(entry);
+                add_entry_to_favorites(hwnd, entry);
             }
             LRESULT(0)
         }
