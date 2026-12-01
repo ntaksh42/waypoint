@@ -75,8 +75,8 @@ pub fn install_index(mut index: Index, config: &Config, dynamic: &Menus) {
             }
             state.index = index;
             state.previous_query = None;
-            // 構築完了までに始めた Live 検索は、そのまま結果を待つ。
-            state.window.is_some() && !state.has_azure_live_results()
+            // 構築完了までに始めた外部検索は、そのまま結果を待つ。
+            state.window.is_some() && !state.has_external_results()
         };
         if redraw {
             update_results(state);
@@ -102,7 +102,7 @@ pub fn configure_dynamic(config: &Config, dynamic: &Menus) {
             // Index の中身 (entries/windows) が変わったので、前回結果への
             // 絞り込み最適化 (`refined_search_term`) をそのまま使い回さない
             state.previous_query = None;
-            state.window.is_some() && !state.has_azure_live_results()
+            state.window.is_some() && !state.has_external_results()
         };
         if redraw {
             update_results(state);
@@ -129,7 +129,7 @@ pub fn configure_config_items(config: &Config, dynamic: &Menus) {
             // Index の中身 (entries) が変わったので、前回結果への絞り込み
             // 最適化 (`refined_search_term`) をそのまま使い回さない
             state.previous_query = None;
-            state.window.is_some() && !state.has_azure_live_results()
+            state.window.is_some() && !state.has_external_results()
         };
         if redraw {
             update_results(state);
@@ -156,8 +156,8 @@ pub(crate) fn configure_azure(config: &Config, built: crate::quick_launch::Azure
             // Index の中身 (azure*) が変わったので、前回結果への絞り込み
             // 最適化 (`refined_search_term`) をそのまま使い回さない
             state.previous_query = None;
-            // 描き直すとキャッシュ検索に戻るので、Live 検索の結果は残す
-            state.window.is_some() && !state.has_azure_live_results()
+            // 外部検索の結果は現在の索引以外から届くので、表示を維持する。
+            state.window.is_some() && !state.has_external_results()
         };
         if !redraw {
             return;

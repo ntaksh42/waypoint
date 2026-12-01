@@ -62,7 +62,7 @@ pub(super) fn poll(window: HWND) {
         (
             closed,
             !state.pending_window_closes.is_empty(),
-            !state.has_azure_live_results(),
+            !state.has_external_results(),
         )
     });
     if !waiting {

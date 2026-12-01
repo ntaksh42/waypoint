@@ -170,9 +170,10 @@ pub(in crate::quick_launch_window) struct State {
 }
 
 impl State {
-    /// Live 検索の実行中か、その結果を表示中か。
-    pub(super) fn has_azure_live_results(&self) -> bool {
-        self.azure_live_shown
+    /// Everything または Azure Live 検索の実行中か、その結果を表示中か。
+    pub(super) fn has_external_results(&self) -> bool {
+        self.everything_active
+            || self.azure_live_shown
             || self.azure_work_items_active
             || self.azure_pull_requests_live_active
             || self.azure_pipelines_live_active
