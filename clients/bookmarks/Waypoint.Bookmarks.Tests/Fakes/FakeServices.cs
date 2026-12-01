@@ -8,6 +8,7 @@ namespace Waypoint.Bookmarks.Tests.Fakes;
 internal sealed class FakeDialogs : IDialogService
 {
     public bool ConfirmAnswer { get; set; } = true;
+    public Func<bool>? ConfirmCallback { get; set; }
     public string? AskAnswer { get; set; }
     public Func<BookmarkTree, BookmarkNode?>? PickFolderAnswer { get; set; }
     public ReplaceSpec? ReplaceAnswer { get; set; }
@@ -20,7 +21,7 @@ internal sealed class FakeDialogs : IDialogService
     public bool Confirm(string title, string message)
     {
         ConfirmCount++;
-        return ConfirmAnswer;
+        return ConfirmCallback?.Invoke() ?? ConfirmAnswer;
     }
 
     public void ShowInfo(string title, string message) => Infos.Add(message);

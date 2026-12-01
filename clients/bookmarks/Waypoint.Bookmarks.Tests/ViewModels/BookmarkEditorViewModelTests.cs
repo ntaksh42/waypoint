@@ -240,6 +240,25 @@ public class BookmarkEditorViewModelTests
     }
 
     [Fact]
+    public void Confirming_a_delete_after_reconnecting_preserves_the_replacement_bookmark()
+    {
+        Select("Docs");
+        _dialogs.ConfirmCallback = () =>
+        {
+            _connection.Disconnect();
+            _store.UpdateAsync(_docs, "Other profile", "https://other.example.com/").GetAwaiter().GetResult();
+            _connection.Connect();
+            return true;
+        };
+
+        Run(_vm.DeleteRowsCommand);
+
+        Assert.Equal(1, _dialogs.ConfirmCount);
+        Assert.Contains("Other profile", Titles());
+        Assert.Equal(0, _connection.CommandCount);
+    }
+
+    [Fact]
     public void Undo_label_names_the_last_operation()
     {
         Assert.Equal("Undo", _vm.UndoLabel);

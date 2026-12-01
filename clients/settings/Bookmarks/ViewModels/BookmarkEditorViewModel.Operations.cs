@@ -32,7 +32,10 @@ internal sealed partial class BookmarkEditorViewModel
 
         var names = string.Join("\n", rows.Take(8).Select(r => "• " + (r.Title.Length > 0 ? r.Title : r.Url)));
         var more = rows.Count > 8 ? $"\n\u2026 and {rows.Count - 8} more" : "";
-        if (!_dialogs.Confirm("Delete", $"Delete {rows.Count} bookmark(s)?\n\n{names}{more}\n\nYou can restore them with Undo."))
+        // ダイアログを開いている間に、別の Edge プロファイルへ再接続することがある。
+        var epoch = _connectionEpoch;
+        if (!_dialogs.Confirm("Delete", $"Delete {rows.Count} bookmark(s)?\n\n{names}{more}\n\nYou can restore them with Undo.")
+            || epoch != _connectionEpoch)
             return Task.CompletedTask;
 
         var nodes = rows.Select(r => r.Node).ToList();
@@ -44,7 +47,9 @@ internal sealed partial class BookmarkEditorViewModel
         var nodes = SelectedRows().Select(r => r.Node).ToList();
         if (nodes.Count == 0) return Task.CompletedTask;
 
+        var epoch = _connectionEpoch;
         return _dialogs.PickFolder($"Move {nodes.Count} bookmark(s) to", _tree) is { } destination
+            && epoch == _connectionEpoch
             ? MoveNodesToFolderAsync(nodes, destination.Id)
             : Task.CompletedTask;
     }
@@ -66,7 +71,10 @@ internal sealed partial class BookmarkEditorViewModel
         var targets = (selected.Count > 0 ? selected : Rows.ToList()).Select(r => r.Node).ToList();
         if (targets.Count == 0) return Task.CompletedTask;
 
-        if (_dialogs.AskReplace(targets, selected.Count > 0 ? "Selected" : "Shown") is not { } spec) return Task.CompletedTask;
+        var epoch = _connectionEpoch;
+        if (_dialogs.AskReplace(targets, selected.Count > 0 ? "Selected" : "Shown") is not { } spec
+            || epoch != _connectionEpoch)
+            return Task.CompletedTask;
         var changes = spec.Plan(targets);
         return changes.Count == 0
             ? Task.CompletedTask
@@ -84,7 +92,9 @@ internal sealed partial class BookmarkEditorViewModel
 
         var names = string.Join("\n", extras.Take(10).Select(d => $"• {d.Title}"));
         var more = extras.Count > 10 ? $"\n\u2026 and {extras.Count - 10} more" : "";
-        if (!_dialogs.Confirm("Remove duplicates", $"Delete {extras.Count} duplicate bookmark(s)? The first bookmark for each URL is kept.\n\n{names}{more}"))
+        var epoch = _connectionEpoch;
+        if (!_dialogs.Confirm("Remove duplicates", $"Delete {extras.Count} duplicate bookmark(s)? The first bookmark for each URL is kept.\n\n{names}{more}")
+            || epoch != _connectionEpoch)
             return Task.CompletedTask;
 
         return EditAsync($"Remove {extras.Count} duplicates", s => BulkOperations.RemoveAsync(s, extras), backupFirst: true);
@@ -103,11 +113,12 @@ internal sealed partial class BookmarkEditorViewModel
     {
         var parentId = SelectedFolder?.Node?.Id ?? _tree.DefaultFolder?.Id;
         if (parentId is null) return;
-        if (_dialogs.Ask("New folder", "Folder name", "New folder") is not { } name) return;
+        var epoch = _connectionEpoch;
+        if (_dialogs.Ask("New folder", "Folder name", "New folder") is not { } name || epoch != _connectionEpoch) return;
 
         string? createdId = null;
         await EditAsync("New folder", async s => createdId = await s.CreateFolderAsync(parentId, name));
-        if (createdId is not null) SelectFolder(createdId);
+        if (createdId is not null && epoch == _connectionEpoch) SelectFolder(createdId);
     }
 
     /// <summary>最新のフォルダツリーから該当のフォルダを選び、親をすべて開く。</summary>
@@ -122,15 +133,19 @@ internal sealed partial class BookmarkEditorViewModel
     private Task RenameFolderAsync()
     {
         if (SelectedFolder?.Node is not { IsRoot: false } node) return Task.CompletedTask;
-        if (_dialogs.Ask("Rename folder", "Folder name", node.Title) is not { } name) return Task.CompletedTask;
+        var epoch = _connectionEpoch;
+        if (_dialogs.Ask("Rename folder", "Folder name", node.Title) is not { } name || epoch != _connectionEpoch)
+            return Task.CompletedTask;
         return EditAsync("Rename folder", s => s.UpdateAsync(node, name, null));
     }
 
     private Task DeleteFolderAsync()
     {
         if (SelectedFolder?.Node is not { IsRoot: false } node) return Task.CompletedTask;
+        var epoch = _connectionEpoch;
         if (!_dialogs.Confirm("Delete folder",
-                $"Delete the folder \"{node.Title}\" and the {node.BookmarkCount} bookmark(s) in it?\nYou can restore it with Undo."))
+                $"Delete the folder \"{node.Title}\" and the {node.BookmarkCount} bookmark(s) in it?\nYou can restore it with Undo.")
+            || epoch != _connectionEpoch)
             return Task.CompletedTask;
 
         _scopeFolderId = node.ParentId;
@@ -140,7 +155,9 @@ internal sealed partial class BookmarkEditorViewModel
     private Task SortFolderAsync()
     {
         if (SelectedFolder?.Node is not { } node) return Task.CompletedTask;
-        if (!_dialogs.Confirm("Sort by name", $"Sort the items directly in \"{node.Title}\" by name, folders first?"))
+        var epoch = _connectionEpoch;
+        if (!_dialogs.Confirm("Sort by name", $"Sort the items directly in \"{node.Title}\" by name, folders first?")
+            || epoch != _connectionEpoch)
             return Task.CompletedTask;
         return EditAsync("Sort by name", s => BulkOperations.SortFolderAsync(s, node), backupFirst: true);
     }
