@@ -99,7 +99,10 @@ pub(crate) struct RunningFlag(&'static AtomicBool);
 impl RunningFlag {
     /// 既に実行中なら `None`。取れた場合だけ処理を進める。
     pub(crate) fn acquire(flag: &'static AtomicBool) -> Option<Self> {
-        (!flag.swap(true, Ordering::AcqRel)).then_some(Self(flag))
+        if flag.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        Some(Self(flag))
     }
 }
 
@@ -240,6 +243,19 @@ mod tests {
 
     // プロセス全体で 1 つのメールボックスをテストごとに直列化する。
     static MAILBOX_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn rejected_acquisitions_leave_the_running_worker_in_control() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let owner = RunningFlag::acquire(&FLAG).unwrap();
+
+        assert!(RunningFlag::acquire(&FLAG).is_none());
+        assert!(FLAG.load(Ordering::Acquire));
+        assert!(RunningFlag::acquire(&FLAG).is_none());
+
+        drop(owner);
+        assert!(RunningFlag::acquire(&FLAG).is_some());
+    }
 
     /// poisoned な Mutex でも中身を取り出して続行する。
     ///
