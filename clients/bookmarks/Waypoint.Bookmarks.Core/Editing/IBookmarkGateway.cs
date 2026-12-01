@@ -3,8 +3,9 @@ namespace Waypoint.Bookmarks.Core.Editing;
 /// <summary>ブラウザのお気に入りを書き換える操作。実体は Edge 拡張機能 (chrome.bookmarks) への依頼。</summary>
 public interface IBookmarkGateway
 {
-    /// <param name="url">フォルダでは null。</param>
-    public Task UpdateAsync(string id, string title, string? url);
+    /// <param name="title">変更しない場合は null。</param>
+    /// <param name="url">変更しない場合とフォルダは null。</param>
+    public Task UpdateAsync(string id, string? title, string? url);
 
     /// <param name="index">移動前の並びでの挿入位置 (chrome.bookmarks.move と同じ)。null なら末尾。</param>
     public Task MoveAsync(string id, string parentId, int? index);

@@ -54,11 +54,11 @@ internal sealed class FakeBookmarkGateway : IBookmarkGateway
         return item.Id;
     }
 
-    public Task UpdateAsync(string id, string title, string? url)
+    public Task UpdateAsync(string id, string? title, string? url)
     {
         Calls.Add($"update {id}");
         var item = _items[id];
-        item.Title = title;
+        if (title is not null) item.Title = title;
         if (item.Url is not null && url is not null) item.Url = url;
         return Task.CompletedTask;
     }

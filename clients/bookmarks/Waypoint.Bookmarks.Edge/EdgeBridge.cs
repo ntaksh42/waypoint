@@ -103,7 +103,7 @@ public sealed class EdgeBridge : IBookmarkConnection
     public IBookmarkGateway OpenEditGateway() =>
         new EditGateway(this, _current ?? throw new IOException("Edge is disconnected."));
 
-    public Task UpdateAsync(string id, string title, string? url) =>
+    public Task UpdateAsync(string id, string? title, string? url) =>
         OpenEditGateway().UpdateAsync(id, title, url);
 
     public Task MoveAsync(string id, string parentId, int? index) =>
@@ -117,7 +117,7 @@ public sealed class EdgeBridge : IBookmarkConnection
 
     private sealed class EditGateway(EdgeBridge bridge, NamedPipeServerStream pipe) : IBookmarkGateway
     {
-        public Task UpdateAsync(string id, string title, string? url) =>
+        public Task UpdateAsync(string id, string? title, string? url) =>
             bridge.CommandAsync(pipe, "update", new { id, title, url });
 
         public Task MoveAsync(string id, string parentId, int? index) =>

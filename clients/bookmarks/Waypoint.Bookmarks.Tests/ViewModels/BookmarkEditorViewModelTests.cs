@@ -516,7 +516,7 @@ public class BookmarkEditorViewModelTests
 
     private sealed class BrokenGateway : IBookmarkGateway
     {
-        public Task UpdateAsync(string id, string title, string? url) => throw new InvalidOperationException("boom");
+        public Task UpdateAsync(string id, string? title, string? url) => throw new InvalidOperationException("boom");
         public Task MoveAsync(string id, string parentId, int? index) => throw new InvalidOperationException("boom");
         public Task RemoveAsync(string id, bool recursive) => throw new InvalidOperationException("boom");
         public Task<string> CreateAsync(string parentId, string title, string? url, int? index) => throw new InvalidOperationException("boom");
@@ -543,7 +543,7 @@ public class BookmarkEditorViewModelTests
 
         public Task<BookmarkSnapshot> RequestSnapshotAsync(CancellationToken ct = default) => _inner.RequestSnapshotAsync(ct);
         public IBookmarkGateway OpenEditGateway() => _gateway;
-        public Task UpdateAsync(string id, string title, string? url) => _gateway.UpdateAsync(id, title, url);
+        public Task UpdateAsync(string id, string? title, string? url) => _gateway.UpdateAsync(id, title, url);
         public Task MoveAsync(string id, string parentId, int? index) => _gateway.MoveAsync(id, parentId, index);
         public Task RemoveAsync(string id, bool recursive) => _gateway.RemoveAsync(id, recursive);
         public Task<string> CreateAsync(string parentId, string title, string? url, int? index) => _gateway.CreateAsync(parentId, title, url, index);

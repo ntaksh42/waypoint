@@ -36,13 +36,14 @@ public sealed class EditSession
 
     public async Task UpdateAsync(BookmarkNode node, string title, string? url)
     {
-        var newUrl = node.IsFolder ? null : url ?? node.Url;
-        if (title == node.Title && newUrl == node.Url) return;
+        var newTitle = title == node.Title ? null : title;
+        var newUrl = node.IsFolder || url == node.Url ? null : url;
+        if (newTitle is null && newUrl is null) return;
 
         var id = node.Id;
-        var oldTitle = node.Title;
-        var oldUrl = node.Url;
-        await _gateway.UpdateAsync(id, title, newUrl);
+        var oldTitle = newTitle is null ? null : node.Title;
+        var oldUrl = newUrl is null ? null : node.Url;
+        await _gateway.UpdateAsync(id, newTitle, newUrl);
         _inverses.Add(() => _gateway.UpdateAsync(ResolveId(id), oldTitle, oldUrl));
     }
 

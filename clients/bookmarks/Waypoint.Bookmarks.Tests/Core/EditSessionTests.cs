@@ -84,6 +84,24 @@ public class EditSessionTests
     }
 
     [Fact]
+    public async Task Editing_and_undoing_the_title_preserve_external_url_changes()
+    {
+        var snapshot = _store.ToTree().Find(_a)!;
+        var session = NewSession();
+        await _store.UpdateAsync(_a, snapshot.Title, "https://external.example.test/");
+
+        await session.UpdateAsync(snapshot, "Renamed", snapshot.Url);
+
+        var edited = _store.ToTree().Find(_a)!;
+        Assert.Equal(("Renamed", "https://external.example.test/"), (edited.Title, edited.Url));
+        await _store.UpdateAsync(_a, edited.Title, "https://latest.example.test/");
+        await session.ToUndoEntry("rename")!.ApplyAsync();
+
+        var restored = _store.ToTree().Find(_a)!;
+        Assert.Equal((snapshot.Title, "https://latest.example.test/"), (restored.Title, restored.Url));
+    }
+
+    [Fact]
     public async Task Update_without_changes_does_nothing()
     {
         var session = NewSession();

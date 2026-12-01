@@ -47,7 +47,7 @@ internal sealed class FakeConnection : IBookmarkConnection
         return Task.FromResult(LatestSnapshot!);
     }
 
-    public async Task UpdateAsync(string id, string title, string? url) => await Write(() => Store.UpdateAsync(id, title, url));
+    public async Task UpdateAsync(string id, string? title, string? url) => await Write(() => Store.UpdateAsync(id, title, url));
 
     public async Task MoveAsync(string id, string parentId, int? index) => await Write(() => Store.MoveAsync(id, parentId, index));
 
