@@ -1,5 +1,6 @@
 use super::super::configure::{configure_config_items, configure_dynamic, install_index};
 use super::super::{STATE, State};
+use super::super::{input, search};
 use crate::config::Config;
 use crate::dynamic::Menus;
 use crate::quick_launch::{Action, Entry};
@@ -7,11 +8,11 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
 use windows::core::{PCWSTR, w};
 
-fn hidden_edit(text: PCWSTR) -> HWND {
+fn hidden_control(class: PCWSTR, text: PCWSTR) -> HWND {
     unsafe {
         CreateWindowExW(
             Default::default(),
-            w!("EDIT"),
+            class,
             text,
             WS_POPUP,
             0,
@@ -41,7 +42,7 @@ fn passive_refreshes() -> [fn(&Config, &Menus); 4] {
 
 #[test]
 fn passive_index_refreshes_keep_pending_and_displayed_azure_live_searches() {
-    let window = hidden_edit(w!(""));
+    let window = hidden_control(w!("EDIT"), w!(""));
     let result = Entry {
         name: "Live result".into(),
         breadcrumb: String::new(),
@@ -82,7 +83,7 @@ fn passive_index_refreshes_keep_pending_and_displayed_azure_live_searches() {
 
 #[test]
 fn passive_index_refreshes_keep_the_current_everything_query_and_results() {
-    let window = hidden_edit(w!("f example"));
+    let window = hidden_control(w!("EDIT"), w!("f example"));
     let result = Entry {
         name: "example.txt".into(),
         breadcrumb: String::new(),
@@ -116,4 +117,82 @@ fn passive_index_refreshes_keep_the_current_everything_query_and_results() {
     STATE.with(|state| *state.borrow_mut() = State::default());
     unsafe { DestroyWindow(window).unwrap() };
     assert_eq!(matches, [true; 4]);
+}
+
+#[test]
+fn passive_index_refreshes_keep_the_selected_candidate() {
+    let edit = hidden_control(w!("EDIT"), w!("project"));
+    let list = hidden_control(w!("LISTBOX"), w!(""));
+    let config: Config = serde_json::from_str(
+        r#"{"items":[
+            {"type":"folder","name":"Project A","path":"C:\\a"},
+            {"type":"folder","name":"Project B","path":"C:\\b"}
+        ]}"#,
+    )
+    .unwrap();
+    let menus = Menus::default();
+    STATE.with(|state| {
+        *state.borrow_mut() = State {
+            window: Some(edit),
+            edit: Some(edit),
+            list: Some(list),
+            ..State::default()
+        };
+    });
+    configure_config_items(&config, &menus);
+    input::select_at(Some(list), 1);
+    let selected = input::selected_entry().expect("second search result");
+    let mut kept = Vec::new();
+    for refresh in passive_refreshes().into_iter().take(3) {
+        input::select_at(Some(list), 1);
+        refresh(&config, &menus);
+        kept.push(input::selected_entry().as_ref() == Some(&selected));
+    }
+
+    STATE.with(|state| *state.borrow_mut() = State::default());
+    unsafe {
+        DestroyWindow(list).unwrap();
+        DestroyWindow(edit).unwrap();
+    }
+    assert_eq!(kept, [true; 3]);
+}
+
+#[test]
+fn refreshing_browser_tabs_keeps_the_selected_tab_after_its_title_changes() {
+    use crate::browser_tabs::{Browser, Tab};
+
+    let tabs = |second_title: &str| {
+        [(1, "A"), (2, second_title)]
+            .into_iter()
+            .map(|(id, title)| Tab {
+                id,
+                window_id: 1,
+                title: title.into(),
+                url: format!("https://example.com/{id}"),
+                source: None,
+            })
+            .collect()
+    };
+    super::super::replace_browser_tabs(Browser::Chrome, None, tabs("B"));
+    let edit = hidden_control(w!("EDIT"), w!("t "));
+    let list = hidden_control(w!("LISTBOX"), w!(""));
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.window = Some(edit);
+        state.edit = Some(edit);
+        state.list = Some(list);
+    });
+    STATE.with(search::update_results);
+    input::select_at(Some(list), 1);
+    let selected = input::selected_entry().expect("second tab");
+    super::super::replace_browser_tabs(Browser::Chrome, None, tabs("B updated"));
+    let after = input::selected_entry().expect("selected tab after refresh");
+
+    STATE.with(|state| *state.borrow_mut() = State::default());
+    unsafe {
+        DestroyWindow(list).unwrap();
+        DestroyWindow(edit).unwrap();
+    }
+    assert_eq!(after.action, selected.action);
+    assert_eq!(after.name, "B updated");
 }

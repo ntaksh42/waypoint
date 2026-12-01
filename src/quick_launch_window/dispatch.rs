@@ -44,11 +44,7 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             STATE.with(|state| {
                 let edit = state.borrow().edit;
                 if edit.is_some_and(|edit| super::input::read_text(edit).starts_with(prefix)) {
-                    if message == super::WM_WORKSPACES_READY {
-                        update_results(state);
-                    } else {
-                        super::alias_edit::refresh_keeping_selection(state);
-                    }
+                    super::alias_edit::refresh_keeping_selection(state);
                 }
             });
             LRESULT(0)

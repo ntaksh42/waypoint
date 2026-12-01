@@ -79,7 +79,7 @@ pub fn install_index(mut index: Index, config: &Config, dynamic: &Menus) {
             state.window.is_some() && !state.has_external_results()
         };
         if redraw {
-            update_results(state);
+            super::alias_edit::refresh_keeping_selection(state);
         }
     });
 }
@@ -105,7 +105,7 @@ pub fn configure_dynamic(config: &Config, dynamic: &Menus) {
             state.window.is_some() && !state.has_external_results()
         };
         if redraw {
-            update_results(state);
+            super::alias_edit::refresh_keeping_selection(state);
         }
     });
 }
@@ -132,7 +132,7 @@ pub fn configure_config_items(config: &Config, dynamic: &Menus) {
             state.window.is_some() && !state.has_external_results()
         };
         if redraw {
-            update_results(state);
+            super::alias_edit::refresh_keeping_selection(state);
         }
     });
 }
@@ -245,10 +245,7 @@ pub fn replace_browser_tabs(
                 && crate::quick_launch::prefix_badge(query).is_none()
                 && crate::quick_launch::normalize_path_input(query).is_none()
         });
-        if in_tabs_mode {
-            state.borrow_mut().previous_query = None;
-            update_results(state);
-        } else if in_normal_search || (has_window && refresh_aliases) {
+        if in_tabs_mode || in_normal_search || (has_window && refresh_aliases) {
             state.borrow_mut().previous_query = None;
             super::alias_edit::refresh_keeping_selection(state);
         }
