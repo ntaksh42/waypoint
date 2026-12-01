@@ -300,7 +300,11 @@ pub fn load() -> LoadOutcome {
     let Some(path) = config_path() else {
         return LoadOutcome::Failed("APPDATA を解決できない".to_string());
     };
+    load_at(&path)
+}
 
+fn load_at(path: &Path) -> LoadOutcome {
+    let shared_path = path.with_file_name("shared.json");
     if !path.exists() {
         // `write_atomic` は「.bak へ退避 → tmp を本配置へ rename」の 2 段階。
         // 前者が終わった直後にクラッシュ/電源断すると config.json が消え、
@@ -313,23 +317,22 @@ pub fn load() -> LoadOutcome {
             crate::panic_log::record(
                 "config.json が見つからず .bak.json から復元した (中断された保存の可能性)",
             );
-            apply_shared_settings(&mut cfg);
+            apply_shared_settings(&mut cfg, &shared_path);
             return LoadOutcome::Loaded(cfg);
         }
-        // 既定設定の保存は shared.json も書き換えるため、既存の共有設定
-        // (別 PC からの持ち出し等) を先に取り込んでから保存する
+        // 別 PC から持ち込んだ共有設定は取り込むだけで、元のファイルを残す。
         let mut cfg = default_config();
-        apply_shared_settings(&mut cfg);
-        if let Err(e) = save(&cfg) {
+        apply_shared_settings(&mut cfg, &shared_path);
+        if let Err(e) = save_at(path, &cfg, false) {
             return LoadOutcome::Failed(format!("既定設定の書き出しに失敗: {e}"));
         }
         return LoadOutcome::Created(cfg);
     }
 
-    match std::fs::read_to_string(&path) {
+    match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Config>(&text) {
             Ok(mut cfg) => {
-                apply_shared_settings(&mut cfg);
+                apply_shared_settings(&mut cfg, &shared_path);
                 LoadOutcome::Loaded(cfg)
             }
             // 壊れた設定を上書きしないよう、ここでは書き込まない (FR-7.4)
@@ -341,11 +344,8 @@ pub fn load() -> LoadOutcome {
 
 /// `shared.json` が存在すればその `settings` で上書きする (FR-7.7)。
 /// 無い、またはパースできない場合は `config.json` 側の設定をそのまま使う。
-fn apply_shared_settings(cfg: &mut Config) {
-    let Some(path) = shared_settings_path() else {
-        return;
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+fn apply_shared_settings(cfg: &mut Config, path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
     merge_shared_settings_text(cfg, &text);
@@ -368,29 +368,35 @@ pub fn save(cfg: &Config) -> std::io::Result<()> {
     let Some(path) = config_path() else {
         return Err(std::io::Error::other("APPDATA を解決できない"));
     };
-    let _write = write_lock::ConfigWriteLock::acquire(&path)?;
+    save_at(&path, cfg, true)
+}
+
+fn save_at(path: &Path, cfg: &Config, overwrite_shared: bool) -> std::io::Result<()> {
+    let _write = write_lock::ConfigWriteLock::acquire(path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     // 手編集するので整形して書く。日本語はエスケープされない (serde_json の既定)
     let text = serde_json::to_string_pretty(cfg).map_err(std::io::Error::other)?;
-    write_atomic(&path, &text)?;
+    write_atomic(path, &text)?;
 
-    if let Err(e) = save_shared_settings(&cfg.settings) {
+    let shared_path = path.with_file_name("shared.json");
+    if (overwrite_shared
+        || std::fs::symlink_metadata(&shared_path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+        && let Err(e) = save_shared_settings(&shared_path, &cfg.settings)
+    {
         crate::panic_log::record(&format!("shared.json の書き出しに失敗: {e}"));
     }
     Ok(())
 }
 
-fn save_shared_settings(settings: &Settings) -> std::io::Result<()> {
-    let Some(path) = shared_settings_path() else {
-        return Err(std::io::Error::other("APPDATA を解決できない"));
-    };
+fn save_shared_settings(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
-    write_atomic(&path, &text)
+    write_atomic(path, &text)
 }
 
 /// クラッシュや電源断でファイルが途中状態にならないよう、

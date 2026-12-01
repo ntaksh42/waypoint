@@ -277,3 +277,30 @@ fn find_missing_skips_root_whose_check_failed() {
 
     assert!(crate::config::find_missing(&paths, exists).is_empty());
 }
+#[test]
+fn seeding_missing_config_preserves_the_existing_shared_settings_file() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let dir = std::env::temp_dir().join(format!("waypoint-config-seed-{id:x}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    let shared_path = dir.join("shared.json");
+    let original = r#"{"pruneMissingItems":false,"futureSetting":{"retained":true}}"#;
+    std::fs::write(&shared_path, original).unwrap();
+
+    let result = super::load_at(&path);
+
+    let shared = std::fs::read_to_string(shared_path).unwrap();
+    let seeded = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let super::LoadOutcome::Created(config) = result else {
+        panic!("a missing configuration should be created");
+    };
+    assert!(!config.settings.prune_missing_items);
+    assert!(
+        !serde_json::from_str::<super::Config>(&seeded)
+            .unwrap()
+            .settings
+            .prune_missing_items
+    );
+    assert_eq!(shared, original);
+}
