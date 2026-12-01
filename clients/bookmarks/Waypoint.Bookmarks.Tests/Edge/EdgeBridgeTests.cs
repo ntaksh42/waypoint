@@ -9,6 +9,38 @@ namespace Waypoint.Bookmarks.Tests.Edge;
 
 public class EdgeBridgeTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("{\"type\":\"snapshot\",\"tree\":{}}")]
+    [InlineData("{\"type\":\"snapshot\",\"tree\":[{\"title\":\"Unnamed\"}]}")]
+    public async Task An_unrecognized_message_does_not_stop_later_bookmark_updates(string unexpected)
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var received = new TaskCompletionSource<BookmarkSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.SnapshotReceived += snapshot => received.TrySetResult(snapshot);
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+            await Framing.WriteFrameAsync(client, System.Text.Encoding.UTF8.GetBytes(unexpected), timeout.Token);
+            await Framing.WriteFrameAsync(client,
+                """{"type":"snapshot","tree":[{"id":"1","title":"Updated bookmarks"}]}"""u8.ToArray(), timeout.Token);
+
+            var snapshot = await received.Task.WaitAsync(timeout.Token);
+            Assert.Equal("Updated bookmarks", Assert.Single(snapshot.Tree.Roots).Title);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
+
     [Fact]
     public async Task A_legacy_snapshot_request_fails_when_the_connection_closes()
     {

@@ -59,7 +59,7 @@ public sealed class EdgeBridge : IBookmarkConnection
             {
                 await SendAsync(pipe, new { type = "requestSnapshot" });
                 while (await Framing.ReadFrameAsync(pipe, ct) is { } frame)
-                    Handle(JsonDocument.Parse(frame).RootElement.Clone());
+                    HandleFrame(frame);
             }
             catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
 
@@ -158,19 +158,38 @@ public sealed class EdgeBridge : IBookmarkConnection
         }
     }
 
+    private void HandleFrame(byte[] frame)
+    {
+        JsonDocument document;
+        try { document = JsonDocument.Parse(frame); }
+        catch (JsonException)
+        {
+            _log.Error("Ignored an invalid JSON message from the bookmark extension.");
+            return;
+        }
+        using (document) Handle(document.RootElement);
+    }
+
     private void Handle(JsonElement message)
     {
-        switch (message.GetProperty("type").GetString())
+        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("type", out var type)
+            || type.ValueKind != JsonValueKind.String)
+            return;
+
+        switch (type.GetString())
         {
             case "snapshot":
-                var roots = message.GetProperty("tree");
-                var snapshot = new BookmarkSnapshot(SnapshotParser.Parse(roots), roots.GetRawText());
+                if (!message.TryGetProperty("tree", out var roots) || ReadSnapshot(roots) is not { } snapshot)
+                {
+                    _log.Error("Ignored an invalid bookmark snapshot.");
+                    return;
+                }
                 LatestSnapshot = snapshot;
                 _correlatesSnapshots = message.TryGetProperty("correlatesSnapshots", out var capability)
                     && capability.ValueKind == JsonValueKind.True;
                 _log.Info($"snapshot: roots={snapshot.Tree.Roots.Count}");
                 SnapshotReceived?.Invoke(snapshot);
-                if (message.TryGetProperty("reqId", out var id) && id.TryGetInt32(out var snapshotId))
+                if (TryReadRequestId(message, out var snapshotId))
                 {
                     lock (_snapshotRequests)
                         if (_snapshotRequests.Remove(snapshotId, out var waiting)) waiting.TrySetResult(snapshot);
@@ -178,15 +197,33 @@ public sealed class EdgeBridge : IBookmarkConnection
                 break;
 
             case "result":
-                var requestId = message.GetProperty("reqId").GetInt32();
+                if (!TryReadRequestId(message, out var requestId) || !message.TryGetProperty("ok", out var ok)
+                    || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    return;
                 TaskCompletionSource<JsonElement>? completion;
                 lock (_pending) _pending.Remove(requestId, out completion);
                 if (completion is null) break;
-                if (message.GetProperty("ok").GetBoolean()) completion.TrySetResult(message);
+                if (ok.GetBoolean()) completion.TrySetResult(message.Clone());
                 else completion.TrySetException(new InvalidOperationException(
-                    message.TryGetProperty("error", out var error) ? error.GetString() : "失敗しました"));
+                    message.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+                        ? error.GetString() : "失敗しました"));
                 break;
         }
+    }
+
+    private static bool TryReadRequestId(JsonElement message, out int requestId)
+    {
+        requestId = default;
+        return message.TryGetProperty("reqId", out var id) && id.ValueKind == JsonValueKind.Number
+            && id.TryGetInt32(out requestId);
+    }
+
+    private static BookmarkSnapshot? ReadSnapshot(JsonElement roots)
+    {
+        if (roots.ValueKind != JsonValueKind.Array) return null;
+        try { return new BookmarkSnapshot(SnapshotParser.Parse(roots), roots.GetRawText()); }
+        catch (Exception error) when (error is InvalidOperationException or KeyNotFoundException
+            or FormatException or ArgumentException) { return null; }
     }
 
     private void FailPending(Exception error)
