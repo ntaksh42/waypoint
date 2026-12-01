@@ -191,27 +191,39 @@ fn list_dirs(dir: &str) -> Vec<String> {
 
 /// 列挙スレッドからの通知。古い要求の応答は捨てる。
 pub(super) fn handle_list_reply(id: u32) {
-    let Some((_, dir, names)) = take_reply(&REPLY, id) else {
-        return;
-    };
+    if let Some(reply) = take_reply(&REPLY, id) {
+        apply_list_reply(reply);
+    }
+}
+
+fn apply_list_reply((id, dir, names): PathReply) {
+    let path = STATE
+        .with(|state| state.borrow().edit)
+        .map(read_text)
+        .and_then(|query| normalize_path_input(&query));
     let pending = STATE.with(|state| {
         let mut state = state.borrow_mut();
         if id != state.path_list_reply_id {
             return None;
         }
-        state.path_list = Some(PathList { dir, names });
         state.path_list_requested = None;
-        Some(state.path_tab_pending.take())
+        let pending = state.path_tab_pending.take();
+        // 列挙中に検索モードや親フォルダが変わったら、現在の候補に触れない。
+        if !state.path_browse
+            || !path
+                .as_deref()
+                .is_some_and(|path| same_dir(split_dir_prefix(path).0, &dir))
+        {
+            return None;
+        }
+        state.path_list = Some(PathList { dir, names });
+        Some(pending)
     });
     let Some(pending) = pending else {
         return;
     };
-    let query = STATE
-        .with(|state| state.borrow().edit)
-        .map(read_text)
-        .unwrap_or_default();
     // Tab を待たせていた入力がそのままなら補完を続け、変わっていたら一覧だけ更新する
-    if pending.is_some_and(|text| normalize_path_input(&query).is_some_and(|p| p == text)) {
+    if pending.is_some() && pending == path {
         tab(false);
     } else {
         STATE.with(update_results);
@@ -343,6 +355,53 @@ fn set_query(edit: HWND, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_listing_cannot_replace_results_after_switching_to_azure_search() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+        use windows::core::w;
+
+        let edit = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("EDIT"),
+                w!("az wit bug"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        STATE.with(|state| {
+            *state.borrow_mut() = State {
+                edit: Some(edit),
+                azure_live_shown: true,
+                azure_work_item_reply_id: 25,
+                path_list_requested: Some(r"C:\slow\".into()),
+                path_list_reply_id: 7,
+                ..State::default()
+            };
+        });
+
+        apply_list_reply((7, r"C:\slow\".into(), vec!["Test folder".into()]));
+
+        let observed = STATE.with(|state| {
+            let state = state.replace(State::default());
+            (
+                state.azure_live_shown,
+                state.azure_work_item_reply_id,
+                state.path_list_requested,
+            )
+        });
+        unsafe { DestroyWindow(edit).unwrap() };
+        assert_eq!(observed, (true, 25, None));
+    }
 
     #[test]
     fn an_old_notification_cannot_discard_a_newer_path_listing() {
