@@ -303,3 +303,32 @@ fn lightweight_refreshes_keep_browser_tabs() {
         "refresh_dynamic でタブが消えた"
     );
 }
+
+#[test]
+fn a_live_work_item_replaces_the_older_title_and_state_in_the_search_cache() {
+    use crate::azure_devops::Kind;
+
+    let mut index = Index::default();
+    let mut cached = azure_candidate(Kind::WorkItem, "42: Previous title");
+    cached.status = "Closed".into();
+    cached.url = "https://dev.azure.com/org/project/_workitems/edit/42".into();
+    let mut live = cached.clone();
+    live.name = "42: New title".into();
+    live.status = "Active".into();
+    index.merge_cached_work_items(&[azure_entries::azure_candidate_entry(cached)]);
+    index.merge_cached_work_items(&[azure_entries::azure_candidate_entry(live)]);
+
+    let filter = WorkItemFilter {
+        state: WorkItemState::Open,
+        ..Default::default()
+    };
+    let found = index.search_cached_work_items(filter, "new title");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "42: New title");
+    assert!(
+        index
+            .search_cached_work_items(Default::default(), "previous")
+            .is_empty()
+    );
+    assert_eq!(index.azure_work_items.len(), 1);
+}

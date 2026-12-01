@@ -11,7 +11,7 @@ use super::{
     LiveSearchKind, apply_live_results, invalidate_azure_live_searches, set_azure_empty_message,
 };
 use crate::azure_devops::Candidate;
-use crate::quick_launch::{Entry, WorkItemFilter};
+use crate::quick_launch::{Entry, WorkItemFilter, azure_candidate_entry};
 
 /// `az wit ` に入った。SQLite キャッシュ (バックグラウンド定期同期が
 /// 埋める「最近更新された Work Item」) だけをローカル検索する。API は
@@ -249,16 +249,15 @@ fn select_live_entries(
         if index >= MAX_LIST_RESULTS && !visible {
             continue;
         }
-        let entry = Entry {
-            azure: Some(crate::quick_launch::AzureMeta::from_candidate(&candidate)),
-            name: candidate.name,
-            breadcrumb: candidate.detail,
-            path: candidate.url.clone(),
-            action: crate::quick_launch::Action::OpenUrl(candidate.url),
-            branch: None,
-        };
+        let live_detail =
+            (visible && !candidate.aliases.is_empty()).then(|| candidate.detail.clone());
+        let entry = azure_candidate_entry(candidate);
         if visible {
-            shown.push(entry.clone());
+            let mut displayed = entry.clone();
+            if let Some(detail) = live_detail {
+                displayed.breadcrumb = detail;
+            }
+            shown.push(displayed);
         }
         cached.push(entry);
     }
@@ -343,7 +342,8 @@ mod tests {
             ready_to_complete: false,
             is_stale: false,
         };
-        let target = candidate(MAX_LIST_RESULTS, "Bug");
+        let mut target = candidate(MAX_LIST_RESULTS, "Bug");
+        target.aliases = vec!["project-alias".into()];
         let mut candidates = (0..MAX_LIST_RESULTS)
             .map(|id| candidate(id, "Task"))
             .collect::<Vec<_>>();
@@ -356,6 +356,8 @@ mod tests {
 
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].path, target.url);
+        assert_eq!(shown[0].breadcrumb, target.detail);
         assert_eq!(cached.len(), MAX_LIST_RESULTS + 1);
+        assert!(cached.last().unwrap().breadcrumb.ends_with("project-alias"));
     }
 }

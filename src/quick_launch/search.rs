@@ -464,11 +464,16 @@ impl Index {
     /// ライブ API の結果をメモリ上のキャッシュにも反映する。
     pub fn merge_cached_work_items(&mut self, entries: &[Entry]) {
         for entry in entries {
-            if !self
+            if let Some(index) = self
                 .azure_work_items
                 .iter()
-                .any(|cached| cached.path == entry.path)
+                .position(|cached| cached.path == entry.path)
             {
+                if self.azure_work_items[index] != *entry {
+                    self.azure_work_items_lower[index] = LowerKeys::new(entry);
+                    self.azure_work_items[index] = entry.clone();
+                }
+            } else {
                 self.azure_work_items_lower.push(LowerKeys::new(entry));
                 self.azure_work_items.push(entry.clone());
             }

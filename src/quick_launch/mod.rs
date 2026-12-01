@@ -41,7 +41,9 @@ pub use azure::{
     WorkItemState, azure_command, azure_live_request,
 };
 pub(crate) use azure_attributes::{azure_attribute_completions, azure_attribute_notice};
-pub(crate) use azure_entries::{azure_shortcut_entries, azure_suggest_entry};
+pub(crate) use azure_entries::{
+    azure_candidate_entry, azure_shortcut_entries, azure_suggest_entry,
+};
 pub use azure_meta::AzureMeta;
 pub(crate) use azure_scope::{
     repository_matches_project, repository_matches_url, split_repository_query,
