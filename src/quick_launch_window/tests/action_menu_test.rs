@@ -123,6 +123,44 @@ fn windows_settings_search_keeps_its_dedicated_search_keys() {
 }
 
 #[test]
+fn closing_the_action_menu_preserves_live_azure_results_through_background_refreshes() {
+    use super::super::azure_live::{LiveSearchKind, apply_live_results};
+    use super::super::list::populate_list;
+
+    let owner = make_launcher();
+    type_query("az wit report");
+    let entry = Entry {
+        name: "Live report".into(),
+        breadcrumb: String::new(),
+        path: "https://example.com/report".into(),
+        action: Action::OpenUrl("https://example.com/report".into()),
+        branch: None,
+        azure: None,
+    };
+    let (list, labels, rows) = STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let (labels, rows, _) = apply_live_results(
+            &mut state,
+            LiveSearchKind::WorkItems,
+            vec![entry.clone()],
+            None,
+        );
+        (state.list.unwrap(), labels, rows)
+    });
+    populate_list(list, &labels, &rows);
+    action_menu::begin();
+    let opened = action_menu::is_active();
+    let restored = action_menu::close();
+    super::super::configure_dynamic(&Default::default(), &Default::default());
+    let after_refresh = input::selected_entry();
+    destroy_launcher(owner);
+
+    assert!(opened);
+    assert_eq!(restored.as_ref(), Some(&entry));
+    assert_eq!(after_refresh, Some(entry));
+}
+
+#[test]
 fn a_window_stays_in_the_results_until_it_actually_closes() {
     let owner = make_launcher();
     use windows::Win32::UI::WindowsAndMessaging::{

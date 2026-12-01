@@ -26,6 +26,7 @@ struct Saved {
     highlight_term: String,
     badge: Option<&'static str>,
     everything_active: bool,
+    azure_live_shown: bool,
 }
 
 /// 操作一覧の状態。
@@ -72,6 +73,7 @@ pub(super) fn begin() {
             highlight_term: state.highlight_term.clone(),
             badge: state.badge,
             everything_active: state.everything_active,
+            azure_live_shown: state.azure_live_shown,
         };
         state.action_menu = Some(ActionMenu {
             items: operations(&target, can_browse),
@@ -167,6 +169,7 @@ pub(super) fn close() -> Option<Entry> {
         state.highlight_term = saved.highlight_term;
         state.badge = saved.badge;
         state.everything_active = saved.everything_active;
+        state.azure_live_shown = saved.azure_live_shown;
         Some((
             target,
             state.list,
