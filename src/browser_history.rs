@@ -134,17 +134,15 @@ pub fn read_connection(
          LIMIT ?1",
     )?;
     let rows = statement.query_map([HISTORY_LIMIT_PER_BROWSER], |row| {
-        let title: String = row.get(0)?;
+        let title: Option<String> = row.get(0)?;
         let url: String = row.get(1)?;
         let last_visit: i64 = row.get(2)?;
         Ok((
             last_visit,
             Visit {
-                title: if title.trim().is_empty() {
-                    url.clone()
-                } else {
-                    title
-                },
+                title: title
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| url.clone()),
                 url,
                 browser: browser.to_string(),
                 last_visit,
@@ -176,6 +174,33 @@ fn profile_paths() -> Vec<Profile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_history_title_falls_back_to_the_url_and_keeps_the_other_rows() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE urls (title LONGVARCHAR, url LONGVARCHAR, last_visit_time INTEGER NOT NULL);
+                 INSERT INTO urls VALUES (NULL, 'https://example.com/untitled', 3);
+                 INSERT INTO urls VALUES ('   ', 'https://example.com/blank', 2);
+                 INSERT INTO urls VALUES ('Documentation', 'https://example.com/docs', 1);",
+            )
+            .unwrap();
+
+        let visits = read_connection(&connection, "Chrome").unwrap();
+
+        assert_eq!(
+            visits
+                .iter()
+                .map(|(_, visit)| visit.title.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "https://example.com/untitled",
+                "https://example.com/blank",
+                "Documentation"
+            ]
+        );
+    }
 
     #[test]
     fn history_merges_learn_article_variants_and_keeps_latest_url() {
