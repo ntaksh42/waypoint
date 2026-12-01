@@ -16,6 +16,8 @@ internal sealed partial class BookmarkEditorWindow : Window
     private readonly BookmarkEditorViewModel _viewModel;
 
     private Point _dragOrigin;
+    private int _dragOriginEpoch;
+    private int? _activeDragEpoch;
     private bool _rowDragPending;
     private FolderViewModel? _folderDragCandidate;
 
@@ -66,6 +68,7 @@ internal sealed partial class BookmarkEditorWindow : Window
     private void RowList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragOrigin = e.GetPosition(null);
+        _dragOriginEpoch = _viewModel.DragConnectionEpoch;
         _rowDragPending = false;
 
         var row = FindAncestor<DataGridRow>(e.OriginalSource as DependencyObject);
@@ -95,7 +98,7 @@ internal sealed partial class BookmarkEditorWindow : Window
 
         _rowDragPending = false;
         var ids = _viewModel.SelectedRowIds().ToArray();
-        if (ids.Length > 0) DragDrop.DoDragDrop(RowList, new DataObject(RowsDragFormat, ids), DragDropEffects.Move);
+        if (ids.Length > 0) StartDrag(RowList, new DataObject(RowsDragFormat, ids));
     }
 
     // ---- フォルダツリー (ドラッグ元 / ドロップ先) ----
@@ -103,6 +106,7 @@ internal sealed partial class BookmarkEditorWindow : Window
     private void FolderTree_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragOrigin = e.GetPosition(null);
+        _dragOriginEpoch = _viewModel.DragConnectionEpoch;
         _folderDragCandidate = FolderAt(e.OriginalSource);
     }
 
@@ -112,7 +116,7 @@ internal sealed partial class BookmarkEditorWindow : Window
             || !_viewModel.CanDragFolder(folder) || !MovedFarEnough(e)) return;
 
         _folderDragCandidate = null;
-        DragDrop.DoDragDrop(FolderTree, new DataObject(FolderDragFormat, id), DragDropEffects.Move);
+        StartDrag(FolderTree, new DataObject(FolderDragFormat, id));
     }
 
     private void FolderTree_DragOver(object sender, DragEventArgs e)
@@ -124,19 +128,28 @@ internal sealed partial class BookmarkEditorWindow : Window
     private async void FolderTree_Drop(object sender, DragEventArgs e)
     {
         e.Handled = true;
-        if (FolderAt(e.OriginalSource) is not { } target || !CanDrop(e, target)) return;
+        if (_activeDragEpoch is not { } epoch || FolderAt(e.OriginalSource) is not { } target || !CanDrop(e, target)) return;
 
         if (e.Data.GetData(RowsDragFormat) is string[] rowIds)
-            await _viewModel.DropRowsAsync(rowIds, target);
+            await _viewModel.DropRowsAsync(epoch, rowIds, target);
         else if (e.Data.GetData(FolderDragFormat) is string folderId)
-            await _viewModel.DropFolderAsync(folderId, target);
+            await _viewModel.DropFolderAsync(epoch, folderId, target);
     }
 
     private bool CanDrop(DragEventArgs e, FolderViewModel target) =>
-        e.Data.GetData(FolderDragFormat) is string folderId ? _viewModel.CanDropFolder(folderId, target)
-        : e.Data.GetDataPresent(RowsDragFormat) && _viewModel.CanDropRows(target);
+        _activeDragEpoch is { } epoch && (e.Data.GetData(FolderDragFormat) is string folderId
+            ? _viewModel.CanDropFolder(epoch, folderId, target)
+            : e.Data.GetDataPresent(RowsDragFormat) && _viewModel.CanDropRows(epoch, target));
 
     // ---- 共通 ----
+
+    private void StartDrag(DependencyObject source, DataObject data)
+    {
+        if (_dragOriginEpoch != _viewModel.DragConnectionEpoch) return;
+        _activeDragEpoch = _dragOriginEpoch;
+        try { DragDrop.DoDragDrop(source, data, DragDropEffects.Move); }
+        finally { _activeDragEpoch = null; }
+    }
 
     private static FolderViewModel? FolderAt(object source) =>
         FindAncestor<TreeViewItem>(source as DependencyObject)?.DataContext as FolderViewModel;

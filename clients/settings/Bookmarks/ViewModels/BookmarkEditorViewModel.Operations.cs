@@ -164,30 +164,34 @@ internal sealed partial class BookmarkEditorViewModel
 
     // ---- ドラッグ＆ドロップ (View から呼ばれる) ----
 
+    public int DragConnectionEpoch => _connectionEpoch;
+
     public bool CanDragFolder(FolderViewModel folder) => CanEdit && folder.Node is { IsRoot: false };
 
     public bool CanDragRows() => CanEdit;
 
-    public bool CanDropRows(FolderViewModel target) => CanEdit && target.Node is not null;
+    public bool CanDropRows(int dragEpoch, FolderViewModel target) =>
+        CanEdit && dragEpoch == _connectionEpoch && target.Node is not null;
 
-    public bool CanDropFolder(string folderId, FolderViewModel target)
+    public bool CanDropFolder(int dragEpoch, string folderId, FolderViewModel target)
     {
-        if (!CanEdit || target.Node is not { } targetNode || _tree.Find(folderId) is not { } source) return false;
+        if (!CanDropRows(dragEpoch, target) || target.Node is not { } targetNode
+            || _tree.Find(folderId) is not { } source) return false;
         return targetNode.Id != source.Id && !targetNode.IsDescendantOf(source);
     }
 
-    public Task DropRowsAsync(IEnumerable<string> rowIds, FolderViewModel target)
+    public Task DropRowsAsync(int dragEpoch, IEnumerable<string> rowIds, FolderViewModel target)
     {
-        if (target.Node is null) return Task.CompletedTask;
+        if (!CanDropRows(dragEpoch, target) || target.Node is not { } targetNode) return Task.CompletedTask;
         var ids = rowIds.ToHashSet();
         var nodes = _tree.Bookmarks.Where(n => ids.Contains(n.Id)).ToList();
-        return nodes.Count == 0 ? Task.CompletedTask : MoveNodesToFolderAsync(nodes, target.Node.Id);
+        return nodes.Count == 0 ? Task.CompletedTask : MoveNodesToFolderAsync(nodes, targetNode.Id);
     }
 
-    public Task DropFolderAsync(string folderId, FolderViewModel target)
+    public Task DropFolderAsync(int dragEpoch, string folderId, FolderViewModel target)
     {
-        if (target.Node is null) return Task.CompletedTask;
-        return EditAsync("Move folder", s => s.MoveAsync(folderId, target.Node.Id, null));
+        if (!CanDropFolder(dragEpoch, folderId, target) || target.Node is not { } targetNode) return Task.CompletedTask;
+        return EditAsync("Move folder", s => s.MoveAsync(folderId, targetNode.Id, null));
     }
 
     public IReadOnlyList<string> SelectedRowIds() => SelectedRows().Select(r => r.Node.Id).ToList();

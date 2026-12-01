@@ -6,7 +6,7 @@ using Waypoint.Settings.Bookmarks.ViewModels;
 
 namespace Waypoint.Bookmarks.Tests.ViewModels;
 
-public class BookmarkEditorViewModelTests
+public partial class BookmarkEditorViewModelTests
 {
     private readonly FakeBookmarkGateway _store = new();
     private readonly FakeConnection _connection;
@@ -483,36 +483,6 @@ public class BookmarkEditorViewModelTests
         Run(_vm.RenameFolderCommand);
 
         Assert.Equal("業務", _store.ToTree().Find(_work)!.Title);
-    }
-
-    // ---- ドラッグ＆ドロップ ----
-
-    [Fact]
-    public async Task Dropping_rows_on_a_folder_moves_them()
-    {
-        await _vm.DropRowsAsync(new[] { _mail }, Folder(_work));
-
-        Assert.Contains("Mail", _store.ToTree().Find(_work)!.Children.Select(c => c.Title));
-    }
-
-    [Fact]
-    public void A_folder_cannot_be_dropped_on_itself_or_its_descendant()
-    {
-        var sub = _store.AddFolder(_work, "sub");
-        _connection.Publish();
-
-        Assert.False(_vm.CanDropFolder(_work, Folder(_work)));
-        Assert.False(_vm.CanDropFolder(_work, Folder(sub)));
-        Assert.True(_vm.CanDropFolder(sub, Folder(_home)));
-        Assert.False(_vm.CanDropRows(_vm.FolderRoots.Single()));
-        Assert.True(_vm.CanDropRows(Folder(_home)));
-    }
-
-    [Fact]
-    public void Root_folders_cannot_be_dragged()
-    {
-        Assert.False(_vm.CanDragFolder(Folder(FakeBookmarkGateway.BarId)));
-        Assert.True(_vm.CanDragFolder(Folder(_work)));
     }
 
     // ---- 失敗 ----
