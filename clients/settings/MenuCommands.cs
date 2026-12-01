@@ -173,16 +173,22 @@ public partial class MainWindow
         var path = row.Item["path"]?.GetValue<string>() ?? "";
         var dialog = new FolderImportWindow(path) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.ResultChildren is not { Count: > 0 } children) return;
-        row.Item.Remove("path");
-        row.Item.Remove("open");
-        row.Item.Remove("icon");
-        row.Item["type"] = "submenu";
-        var items = new JsonArray { new JsonObject { ["type"] = "folder", ["name"] = row.Item["name"]?.GetValue<string>() ?? "", ["path"] = path } };
-        foreach (var child in children) items.Add(child);
-        row.Item["items"] = items;
+        ConvertFolderToSubmenu(row.Item, children);
         Changed();
         RefreshItems();
         RebuildTree();
+    }
+
+    internal static void ConvertFolderToSubmenu(JsonObject folder, IReadOnlyList<JsonObject> children)
+    {
+        var name = folder["name"]?.GetValue<string>() ?? "";
+        // 元のフォルダの開き方や表示設定は、グループの先頭項目に引き継ぐ。
+        var items = new JsonArray(folder.DeepClone());
+        foreach (var child in children) items.Add(child);
+        folder.Clear();
+        folder["type"] = "submenu";
+        folder["name"] = name;
+        folder["items"] = items;
     }
 
     private void ItemsGrid_PreviewMouseMove(object sender, MouseEventArgs e)

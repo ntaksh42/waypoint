@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using Waypoint.Settings;
@@ -6,6 +7,33 @@ namespace Waypoint.Bookmarks.Tests.ViewModels;
 
 public class FolderImportWindowTests
 {
+    [Fact]
+    public void Importing_subfolders_preserves_the_original_folders_settings()
+    {
+        var folder = JsonNode.Parse("""
+            {
+              "type": "folder",
+              "name": "Project",
+              "path": "{Workspace}",
+              "open": "reuse",
+              "icon": "%TEMP%\\project.ico",
+              "showBranch": true,
+              "futureOption": true
+            }
+            """)!.AsObject();
+        var original = folder.DeepClone();
+        var child = new JsonObject { ["type"] = "folder", ["name"] = "Child", ["path"] = @"C:\child" };
+
+        MainWindow.ConvertFolderToSubmenu(folder, [child]);
+
+        Assert.Equal("submenu", folder["type"]!.GetValue<string>());
+        Assert.Equal("Project", folder["name"]!.GetValue<string>());
+        var items = folder["items"]!.AsArray();
+        Assert.True(JsonNode.DeepEquals(original, items[0]));
+        Assert.Same(child, items[1]);
+        Assert.False(folder.ContainsKey("showBranch"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
