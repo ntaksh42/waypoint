@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use super::WindowEntry;
+use super::{ITEM_LIMIT, Menus, WindowEntry};
 
 /// タスクバー / Alt+Tab に出る「実際に開いているウィンドウ」かどうか。
 ///
@@ -65,6 +65,16 @@ pub(super) fn enumerate_windows() -> Vec<WindowEntry> {
     windows
 }
 
+pub(super) fn retain_window_candidates(menus: &mut Menus) {
+    let old_len = menus.all_windows.len();
+    menus
+        .all_windows
+        .retain(|window| unsafe { IsWindowVisible(HWND(window.hwnd as *mut _)).as_bool() });
+    if old_len != menus.all_windows.len() {
+        menus.current_windows = menus.all_windows.iter().take(ITEM_LIMIT).cloned().collect();
+    }
+}
+
 /// タスクバーに出るウィンドウを持つプロセスの PID と、その先頭ウィンドウのタイトル。
 /// `k ` でタスクマネージャーの「アプリ」相当を上に出すために使う。
 pub(crate) fn window_titles_by_pid() -> std::collections::HashMap<u32, String> {
@@ -110,5 +120,48 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
             });
         }
         true.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    use windows::core::w;
+
+    #[test]
+    fn refreshing_recent_items_cannot_restore_a_window_hidden_in_the_tray() {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("Hidden"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let mut menus = Menus::default();
+        super::super::set_windows(
+            &mut menus,
+            vec![WindowEntry {
+                title: "Hidden".into(),
+                hwnd: hwnd.0 as isize,
+                process_name: String::new(),
+            }],
+        );
+
+        retain_window_candidates(&mut menus);
+        unsafe { DestroyWindow(hwnd).unwrap() };
+
+        assert!(menus.all_windows.is_empty());
+        assert!(menus.current_windows.is_empty());
     }
 }
