@@ -263,7 +263,6 @@ fn scan_recent_items() -> Vec<RecentItem> {
     };
 
     let mut items = Vec::new();
-    let mut seen = HashSet::new();
     for file in files.flatten() {
         let link = file.path();
         if !link
@@ -290,10 +289,6 @@ fn scan_recent_items() -> Vec<RecentItem> {
         if !is_dir && !kind.is_file() {
             continue;
         }
-        let key = path.to_lowercase();
-        if !seen.insert(key) {
-            continue;
-        }
         let modified = modified_time
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs());
@@ -306,8 +301,15 @@ fn scan_recent_items() -> Vec<RecentItem> {
             modified,
         });
     }
-    items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+    order_recent_items(&mut items);
     items
+}
+
+fn order_recent_items(items: &mut Vec<RecentItem>) {
+    // 同じリンク先が複数あれば、最も新しいショートカットを残す。
+    items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.entry.path.to_lowercase()));
 }
 
 /// 履歴を更新し、保存すべき変化があったかを返す。
@@ -409,6 +411,28 @@ fn display_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_candidates_keep_the_newest_shortcut_for_each_target() {
+        let make_item = |path: &str, modified| RecentItem {
+            entry: PathEntry {
+                name: path.into(),
+                path: path.into(),
+            },
+            is_dir: false,
+            modified,
+        };
+        let mut items = vec![
+            make_item(r"C:\old.txt", 10),
+            make_item(r"C:\other.txt", 20),
+            make_item(r"C:\OLD.txt", 30),
+        ];
+
+        order_recent_items(&mut items);
+
+        let timestamps: Vec<_> = items.iter().map(|item| item.modified).collect();
+        assert_eq!(timestamps, [30, 20]);
+    }
 
     #[test]
     fn history_only_counts_a_new_recent_timestamp() {
