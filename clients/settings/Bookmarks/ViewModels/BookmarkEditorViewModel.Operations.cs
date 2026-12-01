@@ -18,6 +18,7 @@ internal sealed partial class BookmarkEditorViewModel
 
     public Task CommitEditAsync(RowViewModel row, bool isTitleColumn, string text)
     {
+        if (row.ConnectionEpoch != _connectionEpoch) return Task.CompletedTask;
         var title = isTitleColumn ? text : row.Node.Title;
         var url = isTitleColumn ? row.Node.Url : text.Trim();
         if (title == row.Node.Title && url == row.Node.Url) return Task.CompletedTask;

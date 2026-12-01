@@ -10,9 +10,10 @@ internal sealed class RowViewModel : ViewModelBase
     private string _url;
     private bool _isSelected;
 
-    public RowViewModel(BookmarkNode node, bool isDuplicate, Action onSelectionChanged)
+    public RowViewModel(BookmarkNode node, int connectionEpoch, bool isDuplicate, Action onSelectionChanged)
     {
         Node = node;
+        ConnectionEpoch = connectionEpoch;
         _title = node.Title;
         _url = node.Url ?? "";
         FolderPath = node.FolderPath;
@@ -21,6 +22,7 @@ internal sealed class RowViewModel : ViewModelBase
     }
 
     public BookmarkNode Node { get; }
+    public int ConnectionEpoch { get; }
 
     /// <summary>セルの編集中の値。確定すると、Edge から届く新しいスナップショットで作り直される。</summary>
     public string Title

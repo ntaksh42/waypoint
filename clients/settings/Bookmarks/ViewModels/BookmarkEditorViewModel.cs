@@ -31,6 +31,7 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
     private BookmarkSnapshot? _displayedSnapshot;
     private bool _hasConnectionSnapshot;
     private int _connectionEpoch;
+    private int _snapshotConnectionEpoch;
     private bool _isConnected;
     private bool _isBusy;
     private bool _isRebuilding;
@@ -220,6 +221,7 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         if (ReferenceEquals(_displayedSnapshot, snapshot)) return;
         var first = _displayedSnapshot is null;
         _displayedSnapshot = snapshot;
+        _snapshotConnectionEpoch = _connectionEpoch;
         _tree = snapshot.Tree;
         if (first)
         {
@@ -297,7 +299,7 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
             var isDuplicate = !string.IsNullOrWhiteSpace(node.Url) && urlCounts.GetValueOrDefault(DuplicateFinder.KeyOf(node.Url)) > 1;
             if (_duplicatesOnly && !isDuplicate) continue;
             if (words.Length > 0 && !Matches(node, words)) continue;
-            Rows.Add(new RowViewModel(node, isDuplicate, OnRowSelectionChanged) { IsSelected = keep.Contains(node.Id) });
+            Rows.Add(new RowViewModel(node, _snapshotConnectionEpoch, isDuplicate, OnRowSelectionChanged) { IsSelected = keep.Contains(node.Id) });
         }
         _isRebuilding = false;
 

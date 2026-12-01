@@ -8,6 +8,27 @@ namespace Waypoint.Bookmarks.Tests.ViewModels;
 public class BookmarkRefreshReconnectTests
 {
     [Fact]
+    public async Task An_edit_started_before_reconnecting_cannot_change_the_new_profiles_bookmark()
+    {
+        var store = new FakeBookmarkGateway();
+        var id = store.AddBookmark(FakeBookmarkGateway.BarId, "Old bookmark", "https://old.example.test/");
+        var connection = new FakeConnection(store);
+        var vm = new BookmarkEditorViewModel(connection, new FakeDialogs(), new FakeBackupService(),
+            new FakeEdgeLauncher(), new ImmediateDispatcher(), NullLog.Instance);
+        connection.Connect();
+        var oldRow = Assert.Single(vm.Rows);
+
+        connection.Disconnect();
+        await store.UpdateAsync(id, "New bookmark", "https://new.example.test/");
+        connection.Connect();
+        await vm.CommitEditAsync(oldRow, isTitleColumn: true, "Old edit");
+
+        var current = Assert.Single(store.ToTree().Bookmarks);
+        Assert.Equal("New bookmark", current.Title);
+        Assert.Equal("https://new.example.test/", current.Url);
+    }
+
+    [Fact]
     public async Task A_failed_refresh_from_the_old_connection_does_not_disable_the_new_connection()
     {
         var connection = new FakeConnection(new FakeBookmarkGateway());
