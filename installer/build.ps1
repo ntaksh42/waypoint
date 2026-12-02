@@ -23,10 +23,17 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 $target = 'x86_64-pc-windows-msvc'
-$cargoMetadata = cargo metadata --format-version 1 --no-deps
-if ($LASTEXITCODE -ne 0) { throw 'Cargo の出力先を読み取れませんでした' }
-$targetDir = ($cargoMetadata | ConvertFrom-Json).target_directory
-if (-not $targetDir) { throw 'Cargo の出力先が設定されていません' }
+if ($SkipBuild -and -not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $targetDir = Join-Path $root 'target'
+    if ($env:CARGO_TARGET_DIR) {
+        $targetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CARGO_TARGET_DIR)
+    }
+} else {
+    $cargoMetadata = cargo metadata --format-version 1 --no-deps
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo の出力先を読み取れませんでした' }
+    $targetDir = ($cargoMetadata | ConvertFrom-Json).target_directory
+    if (-not $targetDir) { throw 'Cargo の出力先が設定されていません' }
+}
 $relDir = Join-Path $targetDir "$target\release"
 $distDir = Join-Path $root 'dist'
 
