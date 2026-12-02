@@ -1,6 +1,6 @@
 [package]
 name = "waypoint"
-version = "0.3.60"
+version = "0.3.61"
 edition = "2024"
 description = "ホットキーで呼び出す階層ポップアップランチャー"
 license = "MIT"
