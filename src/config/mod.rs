@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use azure_optimization::save_azure_optimization;
 use defaults::default_config;
 pub use defaults::my_special_folders_item;
+pub(crate) use expand::escape_literal_path;
 pub use expand::expand;
 pub(crate) use favorite::save_favorite;
 pub use item::{Item, OpenMode};

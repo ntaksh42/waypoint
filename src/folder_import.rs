@@ -94,7 +94,7 @@ fn scan_node(path: &Path, remaining_depth: usize) -> io::Result<FolderNode> {
 fn folder_item(name: String, path: &Path) -> Item {
     Item::Folder {
         name,
-        path: path.display().to_string(),
+        path: crate::config::escape_literal_path(&path.to_string_lossy()),
         open: None,
         icon: None,
         show_branch: false,

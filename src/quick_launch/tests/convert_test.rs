@@ -148,6 +148,18 @@ fn favorite_can_be_readded_with_a_literal_percent_in_its_path() {
     assert!(!config.add_item_if_new(favorite));
 }
 
+#[test]
+fn favorite_keeps_literal_braces_in_the_path_even_if_the_folder_name_matches_a_variable() {
+    let entry = path_entry(r"C:\{Project}\Draft{ 90%").unwrap();
+    let mut config = Config {
+        variables: [("Project".into(), "Another folder".into())].into(),
+        ..Config::default()
+    };
+
+    assert!(config.add_item_if_new(entry.to_item().unwrap()));
+    assert_eq!(config.item_paths(), [entry.path]);
+}
+
 /// FocusWindow / OpenUrl は config へ永続化できないので、
 /// お気に入り登録の対象外として None を返す。
 #[test]

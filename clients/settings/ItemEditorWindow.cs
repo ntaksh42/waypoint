@@ -105,12 +105,12 @@ public sealed class ItemEditorWindow : Window
         if (folder)
         {
             var dialog = new System.Windows.Forms.FolderBrowserDialog();
-            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK) box.Text = ConfigStore.EscapePathPercents(dialog.SelectedPath);
+            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK) box.Text = ConfigStore.EscapeLiteralPath(dialog.SelectedPath);
         }
         else
         {
             var dialog = new Microsoft.Win32.OpenFileDialog();
-            if (dialog.ShowDialog(this) == true) box.Text = ConfigStore.EscapePathPercents(dialog.FileName);
+            if (dialog.ShowDialog(this) == true) box.Text = ConfigStore.EscapeLiteralPath(dialog.FileName);
         }
     }
 

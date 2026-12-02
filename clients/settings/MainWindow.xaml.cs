@@ -375,7 +375,7 @@ public partial class MainWindow : Window
             var info = new FileInfo(path);
             var isFolder = Directory.Exists(path);
             if (!isFolder && !info.Exists) continue;
-            _selectedMenu.Items.Add(new JsonObject { ["type"] = isFolder ? "folder" : "file", ["name"] = Path.GetFileName(path), ["path"] = ConfigStore.EscapePathPercents(path) });
+            _selectedMenu.Items.Add(new JsonObject { ["type"] = isFolder ? "folder" : "file", ["name"] = Path.GetFileName(path), ["path"] = ConfigStore.EscapeLiteralPath(path) });
         }
         Changed();
         RefreshItems();

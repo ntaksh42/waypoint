@@ -82,6 +82,15 @@ public class FolderImportWindowTests
     }
 
     [Fact]
+    public void Importing_folders_keeps_literal_braces_instead_of_resolving_them_as_variables()
+    {
+        var folder = new FolderImportNode("Draft", @"C:\{Project}\Draft{ 90%");
+        var saved = folder.ToItem()!["path"]!.GetValue<string>();
+
+        Assert.Equal(folder.Path, FolderImportWindow.ResolveConfiguredPath(saved, name => name == "Project" ? "Another folder" : null));
+    }
+
+    [Fact]
     public void Importing_a_relative_folder_saves_absolute_paths()
     {
         var relative = $"waypoint-import-{Guid.NewGuid():N}";

@@ -251,8 +251,7 @@ impl Entry {
     /// は Everything の結果 (ファイル / フォルダ両方あり得る) なので、
     /// 実際のパスを見てどちらか判定する。
     pub fn to_item(&self) -> Option<Item> {
-        // 検索結果は展開済みのパスなので、設定の環境変数として再解釈させない。
-        let literal_path = || self.path.replace('%', "%%");
+        let literal_path = || crate::config::escape_literal_path(&self.path);
         match &self.action {
             Action::OpenFolder(open) => Some(Item::Folder {
                 name: self.name.clone(),

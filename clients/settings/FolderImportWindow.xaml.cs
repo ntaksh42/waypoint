@@ -34,7 +34,8 @@ public partial class FolderImportWindow : Window
     internal static string? ResolveConfiguredPath(string path, Func<string, string?>? findVariable)
     {
         // 常駐部と同じく、ユーザー変数を展開した後で環境変数を展開する。
-        var withUserVariables = ExpandTokens(path, '{', '}', name => findVariable?.Invoke(name));
+        var withUserVariables = ExpandTokens(path, '{', '}', name =>
+            findVariable?.Invoke(name) ?? (name.Length == 0 ? "{" : null));
         return withUserVariables is null ? null : ExpandTokens(withUserVariables, '%', '%', name =>
             name.Length == 0 ? "%" : Environment.GetEnvironmentVariable(name));
     }
@@ -125,7 +126,7 @@ public sealed class FolderImportNode(string name, string path) : INotifyProperty
     {
         if (!Included) return null;
         var children = Children.Select(child => child.ToItem()).Where(child => child is not null).Cast<JsonObject>().ToList();
-        var folder = new JsonObject { ["type"] = "folder", ["name"] = Name, ["path"] = ConfigStore.EscapePathPercents(Path) };
+        var folder = new JsonObject { ["type"] = "folder", ["name"] = Name, ["path"] = ConfigStore.EscapeLiteralPath(Path) };
         if (children.Count == 0) return folder;
         var items = new JsonArray { folder };
         foreach (var child in children) items.Add(child);

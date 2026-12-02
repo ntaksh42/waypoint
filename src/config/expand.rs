@@ -11,6 +11,11 @@ pub fn expand(path: &str, vars: &BTreeMap<String, String>) -> Option<String> {
     expand_env_vars(&expanded)
 }
 
+/// ファイルシステムから取得したパスを、変数として再解釈されない形で保存する。
+pub(crate) fn escape_literal_path(path: &str) -> String {
+    path.replace('{', "{}").replace('%', "%%")
+}
+
 fn expand_user_vars(input: &str, vars: &BTreeMap<String, String>) -> Option<String> {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -18,7 +23,14 @@ fn expand_user_vars(input: &str, vars: &BTreeMap<String, String>) -> Option<Stri
         let end = rest[start..].find('}')? + start;
         out.push_str(&rest[..start]);
         let key = &rest[start + 1..end];
-        out.push_str(vars.get(key)?);
+        // 設定ファイルに空のキーが手書きされている場合は、従来の展開を優先する。
+        if let Some(value) = vars.get(key) {
+            out.push_str(value);
+        } else if key.is_empty() {
+            out.push('{');
+        } else {
+            return None;
+        }
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
