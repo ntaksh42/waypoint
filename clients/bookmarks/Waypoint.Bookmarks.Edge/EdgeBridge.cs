@@ -14,6 +14,8 @@ namespace Waypoint.Bookmarks.Edge;
 public sealed class EdgeBridge : IBookmarkConnection
 {
     private static readonly JsonSerializerOptions _jsonOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    // Chromium の同期では深さ 200 のフォルダを扱う。各階層にオブジェクトと配列がある。
+    private static readonly JsonDocumentOptions _readOptions = new() { MaxDepth = 512 };
     private static readonly TimeSpan _commandTimeout = TimeSpan.FromSeconds(10);
 
     private readonly ILog _log;
@@ -160,7 +162,7 @@ public sealed class EdgeBridge : IBookmarkConnection
     private void HandleFrame(byte[] frame)
     {
         JsonDocument document;
-        try { document = JsonDocument.Parse(frame); }
+        try { document = JsonDocument.Parse(frame, _readOptions); }
         catch (JsonException)
         {
             _log.Error("Ignored an invalid JSON message from the bookmark extension.");

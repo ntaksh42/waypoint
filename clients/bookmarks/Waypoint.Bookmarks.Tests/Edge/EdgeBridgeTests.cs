@@ -11,6 +11,43 @@ namespace Waypoint.Bookmarks.Tests.Edge;
 public class EdgeBridgeTests
 {
     [Fact]
+    public async Task Accepts_a_snapshot_of_two_hundred_nested_bookmark_folders()
+    {
+        const int depth = 200;
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var received = new TaskCompletionSource<BookmarkSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.SnapshotReceived += snapshot => received.TrySetResult(snapshot);
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+
+            var json = new System.Text.StringBuilder("{\"type\":\"snapshot\",\"tree\":[");
+            for (var folder = 0; folder < depth; folder++)
+                json.Append($"{{\"id\":\"{folder}\",\"children\":[");
+            json.Append("{\"id\":\"leaf\",\"url\":\"https://example.test\"}");
+            for (var folder = 0; folder < depth; folder++) json.Append("]}");
+            json.Append("]}");
+            await Framing.WriteFrameAsync(client, System.Text.Encoding.UTF8.GetBytes(json.ToString()), timeout.Token);
+            await Framing.WriteFrameAsync(client,
+                """{"type":"snapshot","tree":[{"id":"fallback"}]}"""u8.ToArray(), timeout.Token);
+
+            var snapshot = await received.Task.WaitAsync(timeout.Token);
+            Assert.Equal(depth, snapshot.Tree.Folders.Count());
+            Assert.Equal("leaf", Assert.Single(snapshot.Tree.Bookmarks).Id);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
+
+    [Fact]
     public async Task A_snapshot_reply_from_a_previous_editor_is_ignored()
     {
         var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
