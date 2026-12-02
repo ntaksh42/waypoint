@@ -23,7 +23,11 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 $target = 'x86_64-pc-windows-msvc'
-$relDir = Join-Path $root "target\$target\release"
+$cargoMetadata = cargo metadata --format-version 1 --no-deps
+if ($LASTEXITCODE -ne 0) { throw 'Cargo の出力先を読み取れませんでした' }
+$targetDir = ($cargoMetadata | ConvertFrom-Json).target_directory
+if (-not $targetDir) { throw 'Cargo の出力先が設定されていません' }
+$relDir = Join-Path $targetDir "$target\release"
 $distDir = Join-Path $root 'dist'
 
 # --- バージョンは Cargo.toml から取る ---
