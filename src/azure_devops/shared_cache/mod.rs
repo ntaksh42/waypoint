@@ -83,7 +83,6 @@ fn init_schema(connection: &Connection) -> Result<(), String> {
     connection
         .pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))
         .map_err(|error| error.to_string())?;
-    migrate_work_items_primary_key(connection)?;
     connection
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS pull_requests (
@@ -127,7 +126,7 @@ fn init_schema(connection: &Connection) -> Result<(), String> {
                 changed_date             TEXT,
                 web_url                  TEXT,
                 tags                     TEXT,
-                PRIMARY KEY (organization, project, id)
+                PRIMARY KEY (organization, id)
             );
 
             CREATE TABLE IF NOT EXISTS sync_state (
@@ -146,31 +145,8 @@ fn init_schema(connection: &Connection) -> Result<(), String> {
             );
             INSERT OR IGNORE INTO cache_meta (key, value) VALUES ('schema_version', '1');",
         )
-        .map_err(|error| error.to_string())
-}
-
-/// 旧スキーマ (`PRIMARY KEY (organization, id)`) の `work_items` を新スキーマ
-/// (`PRIMARY KEY (organization, project, id)`) へ作り直す。work item の ID は
-/// 組織内通番のため、複数プロジェクトで ID が重複すると旧スキーマでは
-/// `UNIQUE constraint failed` で同期が失敗し続けていた。
-/// 中身は次回同期で再構築されるため、単純に破棄して作り直す。
-fn migrate_work_items_primary_key(connection: &Connection) -> Result<(), String> {
-    let has_old_schema: bool = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master
-             WHERE type = 'table' AND name = 'work_items'
-               AND sql NOT LIKE '%PRIMARY KEY (organization, project, id)%'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(|error| error.to_string())?
-        > 0;
-    if has_old_schema {
-        connection
-            .execute_batch("DROP TABLE work_items;")
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+        .map_err(|error| error.to_string())?;
+    work_items::restore_shared_identity(connection).map_err(|error| error.to_string())
 }
 
 thread_local! {
@@ -321,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn old_work_items_schema_without_project_in_primary_key_is_dropped() {
+    fn devdeck_work_items_keep_existing_rows() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE work_items (
@@ -330,44 +306,123 @@ mod tests {
                 PRIMARY KEY (organization, id)
             );
             INSERT INTO work_items (organization, project, id, title)
-            VALUES ('org', 'proj', 1, 'stale row');",
+            VALUES ('org', 'proj', 1, 'existing row');",
         )
         .unwrap();
-        migrate_work_items_primary_key(&conn).unwrap();
-        let exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'work_items'",
-                [],
-                |row| row.get(0),
-            )
+        init_schema(&conn).unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM work_items", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(exists, 0, "old-schema table should be dropped");
+        assert_eq!(title, "existing row");
     }
 
     #[test]
-    fn new_work_items_schema_is_left_untouched() {
+    fn a_waypoint_cache_regains_devdeck_compatibility_without_losing_unique_rows() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE work_items (
                 organization TEXT NOT NULL, project TEXT NOT NULL, id INTEGER NOT NULL,
                 title TEXT NOT NULL,
-                PRIMARY KEY (organization, project, id)
+                PRIMARY KEY(organization,project,id)
             );
             INSERT INTO work_items (organization, project, id, title)
             VALUES ('org', 'proj', 1, 'kept row');",
         )
         .unwrap();
-        migrate_work_items_primary_key(&conn).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM work_items", [], |row| row.get(0))
+        init_schema(&conn).unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM work_items", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(count, 1, "new-schema table should be kept as-is");
+        assert_eq!(title, "kept row");
+        conn.execute(
+            "INSERT INTO work_items (organization, project, id, title)
+                      VALUES ('org', 'after move', 1, 'updated row')
+                      ON CONFLICT(organization, id) DO UPDATE SET
+                       project = excluded.project, title = excluded.title",
+            [],
+        )
+        .unwrap();
+        let rows: (i64, String) = conn
+            .query_row("SELECT count(*), min(project) FROM work_items", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(rows, (1, "after move".into()));
+    }
+
+    #[test]
+    fn duplicates_from_past_waypoint_versions_are_archived_and_only_their_scopes_are_refreshed() {
+        let conn = memory_conn();
+        conn.execute_batch(
+            "CREATE TABLE work_items (
+                organization TEXT NOT NULL, project TEXT NOT NULL, id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                PRIMARY KEY (organization, project, id)
+             );
+             INSERT INTO work_items VALUES
+                ('org', 'old', 12, 'old project row'),
+                ('org', 'new', 12, 'new project row'),
+                ('org', 'unchanged', 34, 'unrelated row'),
+                ('other', 'unchanged', 12, 'other organization');",
+        )
+        .unwrap();
+        for project in ["old", "new", "unchanged"] {
+            mark_synced(&conn, "org", project, KIND_WORK_ITEMS, "devdeck").unwrap();
+            mark_synced(&conn, "org", project, KIND_PULL_REQUESTS, "devdeck").unwrap();
+        }
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let titles = |sql: &str| {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            titles("SELECT title FROM waypoint_work_items_before_key_repair ORDER BY title"),
+            ["new project row", "old project row"]
+        );
+        assert_eq!(
+            titles("SELECT title FROM work_items ORDER BY title"),
+            ["other organization", "unrelated row"]
+        );
+        assert_eq!(
+            titles("SELECT project FROM sync_state WHERE kind = 'work_items' ORDER BY project"),
+            ["unchanged"]
+        );
+        assert_eq!(
+            titles("SELECT project FROM sync_state WHERE kind = 'pull_requests' ORDER BY project"),
+            ["new", "old", "unchanged"]
+        );
+    }
+
+    #[test]
+    fn new_shared_cache_accepts_devdecks_work_item_upsert() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO work_items (organization, project, id, title)
+             VALUES ('org', 'old', 42, 'before move');
+             INSERT INTO work_items (organization, project, id, title)
+             VALUES ('org', 'new', 42, 'after move')
+             ON CONFLICT(organization, id) DO UPDATE SET
+                project = excluded.project, title = excluded.title;",
+        )
+        .unwrap();
+        let rows = read_work_items(&conn, "org", "new").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "after move");
+        assert!(read_work_items(&conn, "org", "old").unwrap().is_empty());
     }
 
     #[test]
     fn missing_work_items_table_is_not_an_error() {
         let conn = Connection::open_in_memory().unwrap();
-        migrate_work_items_primary_key(&conn).unwrap();
+        init_schema(&conn).unwrap();
     }
 
     #[test]

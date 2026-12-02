@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SharedWorkItem {
@@ -15,6 +15,67 @@ pub(crate) struct SharedWorkItem {
     pub(crate) web_url: Option<String>,
     #[allow(dead_code)]
     pub(crate) tags: Option<String>,
+}
+
+/// 過去の waypoint が project を含む主キーで作ったキャッシュを、DevDeck と共有できるようにする。
+pub(super) fn restore_shared_identity(conn: &Connection) -> rusqlite::Result<()> {
+    let primary_key = {
+        let mut statement = conn.prepare(
+            "SELECT lower(name) FROM pragma_table_info('work_items') WHERE pk > 0 ORDER BY pk",
+        )?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if primary_key != ["organization", "project", "id"] {
+        return Ok(());
+    }
+    let already_repaired: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+         WHERE type = 'index' AND name = 'waypoint_work_items_org_id' AND tbl_name = 'work_items')",
+        [],
+        |row| row.get(0),
+    )?;
+    if already_repaired {
+        return Ok(());
+    }
+
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let version: String = tx.query_row(
+        "SELECT value FROM cache_meta WHERE key = 'schema_version'",
+        [],
+        |row| row.get(0),
+    )?;
+    if version != "1" {
+        return Ok(());
+    }
+    let duplicates: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_items GROUP BY organization, id HAVING count(*) > 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if duplicates {
+        // 所属先が食い違う項目は全件を隔離し、該当プロジェクトの次回同期で所属先を確定する。
+        // 退避、同期記録の無効化、制約の追加をまとめて確定する。
+        tx.execute_batch(
+            "CREATE TABLE waypoint_work_items_before_key_repair AS
+             SELECT * FROM work_items WHERE (organization, id) IN (
+                 SELECT organization, id FROM work_items
+                 GROUP BY organization, id HAVING count(*) > 1
+             );
+             DELETE FROM sync_state WHERE kind = 'work_items' AND (organization, project) IN (
+                 SELECT organization, project FROM waypoint_work_items_before_key_repair
+             );
+             DELETE FROM work_items WHERE (organization, id) IN (
+                 SELECT organization, id FROM waypoint_work_items_before_key_repair
+             );",
+        )?;
+    }
+    tx.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS waypoint_work_items_org_id ON work_items (organization, id)",
+        [],
+    )?;
+    tx.commit()
 }
 
 pub(crate) fn read_work_items(
@@ -67,7 +128,17 @@ pub(crate) fn write_work_items(
                 "INSERT INTO work_items
              (organization, project, id, title, work_item_type, state, assigned_to,
               assigned_to_unique_name, changed_date, web_url, tags)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(organization, id) DO UPDATE SET
+                project = excluded.project,
+                title = excluded.title,
+                work_item_type = excluded.work_item_type,
+                state = excluded.state,
+                assigned_to = excluded.assigned_to,
+                assigned_to_unique_name = excluded.assigned_to_unique_name,
+                changed_date = excluded.changed_date,
+                web_url = excluded.web_url,
+                tags = excluded.tags",
             )
             .map_err(|error| error.to_string())?;
         for row in rows {
@@ -101,7 +172,7 @@ mod tests {
                 organization TEXT NOT NULL, project TEXT NOT NULL, id INTEGER NOT NULL,
                 title TEXT NOT NULL, work_item_type TEXT, state TEXT, assigned_to TEXT,
                 assigned_to_unique_name TEXT, changed_date TEXT, web_url TEXT, tags TEXT,
-                PRIMARY KEY (organization, project, id)
+                PRIMARY KEY (organization, id)
             );",
         )
         .unwrap();
@@ -152,18 +223,13 @@ mod tests {
         );
     }
 
-    /// work item ID は組織内通番ではなくプロジェクトごとに払い出されうる
-    /// ため、同一組織内の別プロジェクトで ID が重複しても書き込めること。
     #[test]
-    fn same_work_item_id_in_different_projects_does_not_collide() {
+    fn a_work_item_moved_to_another_project_is_updated_in_place() {
         let mut conn = Connection::open_in_memory().unwrap();
         schema(&conn);
         write_work_items(&mut conn, "org", "proj-a", &[sample(1)]).unwrap();
         write_work_items(&mut conn, "org", "proj-b", &[sample(1)]).unwrap();
-        assert_eq!(
-            read_work_items(&conn, "org", "proj-a").unwrap(),
-            vec![sample(1)]
-        );
+        assert!(read_work_items(&conn, "org", "proj-a").unwrap().is_empty());
         assert_eq!(
             read_work_items(&conn, "org", "proj-b").unwrap(),
             vec![sample(1)]
