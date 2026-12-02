@@ -72,22 +72,26 @@ pub(super) fn edit_has_selection(edit: HWND) -> bool {
     start != end
 }
 
-/// Ctrl+Backspace: カーソル直前の単語を削除する。
+/// Ctrl+Backspace: 選択範囲、またはカーソル直前の単語を削除する。
 pub(super) fn delete_word_before_cursor(edit: HWND) {
-    let text: Vec<u16> = read_text(edit).encode_utf16().collect();
     let (sel_start, sel_end) = selection_range(edit);
-    let cursor = sel_start.min(sel_end) as usize;
-    if cursor == 0 {
-        return;
+    if sel_start == sel_end {
+        let cursor = sel_start as usize;
+        if cursor == 0 {
+            return;
+        }
+        let text: Vec<u16> = read_text(edit).encode_utf16().collect();
+        let start = word_start_before(&text, cursor);
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                edit,
+                EM_SETSEL,
+                Some(WPARAM(start)),
+                Some(LPARAM(cursor as isize)),
+            );
+        }
     }
-    let start = word_start_before(&text, cursor);
     unsafe {
-        windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-            edit,
-            EM_SETSEL,
-            Some(WPARAM(start)),
-            Some(LPARAM(cursor as isize)),
-        );
         windows::Win32::UI::WindowsAndMessaging::SendMessageW(
             edit,
             EM_REPLACESEL,

@@ -44,6 +44,41 @@ fn cursor_at_zero_is_noop_boundary() {
     assert_eq!(word_start_before(&text, 0), 0);
 }
 
+#[test]
+fn ctrl_backspace_deletes_the_selection_without_touching_the_previous_word() {
+    use super::super::input::{delete_word_before_cursor, read_text};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Controls::EM_SETSEL;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SendMessageW, WS_POPUP,
+    };
+    use windows::core::w;
+
+    let edit = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!("alpha beta gamma"),
+            WS_POPUP,
+            0,
+            0,
+            200,
+            25,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(6)), Some(LPARAM(10))) };
+    delete_word_before_cursor(edit);
+    let result = read_text(edit);
+    unsafe { DestroyWindow(edit).unwrap() };
+
+    assert_eq!(result, "alpha  gamma");
+}
+
 /// End キーは区分見出し行を飛ばして本当の最終項目に着地すること。
 /// 見出し行数を差し引かずに `results.len()-1` を直接使うと、見出しの数
 /// だけ手前で止まる不具合になる (修正前の実際のバグ)。
