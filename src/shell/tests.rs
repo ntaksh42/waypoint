@@ -8,6 +8,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 #[test]
+fn failed_sta_initialization_does_not_uninitialize_com_owned_by_the_caller() {
+    use super::ComGuard;
+    use windows::Win32::Foundation::{S_FALSE, S_OK};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    std::thread::spawn(|| unsafe {
+        assert_eq!(CoInitializeEx(None, COINIT_MULTITHREADED), S_OK);
+        drop(ComGuard::new());
+
+        let next = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if next.is_ok() {
+            CoUninitialize();
+        }
+        if next == S_FALSE {
+            CoUninitialize();
+        }
+        assert_eq!(next, S_FALSE);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn activating_unresponsive_minimized_window_does_not_wait() {
     let (created, window) = mpsc::channel();
     let (release, released) = mpsc::channel();

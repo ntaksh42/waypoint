@@ -24,18 +24,15 @@ pub use workspace::open_editor_workspace;
 mod tests;
 pub use launch::{open_claude_code, open_codex, open_editor, open_terminal, resume_agent_session};
 
-/// COM を STA で初期化する。プロセスで一度だけ呼ぶ。
+/// COM を現在のスレッドで STA として初期化する。
 ///
 /// `IShellWindows` は STA を要求するため、UI スレッドから呼ぶこと (R-8) 。
-pub struct ComGuard;
+pub struct ComGuard(bool);
 
 impl ComGuard {
     pub fn new() -> Self {
-        unsafe {
-            // 既に初期化済みでもエラーにはしない
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
-        Self
+        // S_FALSE も参照を取得する。方式が違って失敗した場合は既存の初期化を残す。
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
     }
 }
 
@@ -47,7 +44,9 @@ impl Default for ComGuard {
 
 impl Drop for ComGuard {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
