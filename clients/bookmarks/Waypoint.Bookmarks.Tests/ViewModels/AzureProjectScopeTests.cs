@@ -5,6 +5,23 @@ namespace Waypoint.Bookmarks.Tests.ViewModels;
 
 public class AzureProjectScopeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_the_current_project_list_request_can_open_the_picker(bool isStillCurrent)
+    {
+        var response = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = true;
+        var choices = MainWindow.AwaitCurrentAzureProjectsAsync(response.Task, () => current);
+
+        current = isStillCurrent;
+        response.SetResult(new[] { "Project from the request" });
+
+        var result = await choices;
+        if (isStillCurrent) Assert.Equal(new[] { "Project from the request" }, result);
+        else Assert.Null(result);
+    }
+
     [Fact]
     public void Assigned_area_suggestions_query_only_the_selected_project()
     {

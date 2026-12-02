@@ -8,6 +8,7 @@ namespace Waypoint.Settings;
 public partial class MainWindow
 {
     private int _azureScopeRequestVersion;
+    private int _azureProjectRequestVersion;
 
     private async void SavePatAndLoad_Click(object sender, RoutedEventArgs e)
     {
@@ -20,31 +21,58 @@ public partial class MainWindow
         catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
     }
 
-    private async void LoadAzureProjects_Click(object sender, RoutedEventArgs e)
-    {
-        try { await LoadAzureProjectsFromServer(); }
-        catch (Exception error) { AzureConnectionStatus.Text = error.Message; }
-    }
+    private async void LoadAzureProjects_Click(object sender, RoutedEventArgs e) =>
+        await LoadAzureProjectsFromServer();
 
     private async Task LoadAzureProjectsFromServer()
     {
+        var version = ++_azureProjectRequestVersion;
         var organization = AzureConnectionOrganization.Text.Trim();
-        if (organization.Length == 0) throw new InvalidDataException("Organization is required.");
-        AzureConnectionStatus.Text = "Loading projects...";
-        var pat = await AzureCredential.ResolveAsync(organization, AzurePat.Password);
-        var available = await AzureClient.LoadProjectsAsync(organization, pat);
-        AzureConnectionStatus.Text = $"Loaded {available.Count} project(s).";
-        var picker = new AzureProjectPickerWindow(available) { Owner = this };
-        if (picker.ShowDialog() != true) return;
-        foreach (var name in picker.Selected)
+        if (organization.Length == 0)
         {
-            if (_azureProjects.Any(row => row.Organization.Equals(organization, StringComparison.OrdinalIgnoreCase) && row.Project.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
-            var project = NewAzureProject(organization, name);
-            Array(AzureSettings(), "projects").Add(project);
-            _azureProjects.Add(new AzureProjectRow(project));
+            AzureConnectionStatus.Text = "Organization is required.";
+            return;
         }
-        Changed();
-        RebuildAzureTree();
+        bool CanApply()
+        {
+            if (version != _azureProjectRequestVersion) return false;
+            if (organization.Equals(AzureConnectionOrganization.Text.Trim(), StringComparison.OrdinalIgnoreCase)) return true;
+            AzureConnectionStatus.Text = "The organization changed. Load projects for the current organization.";
+            return false;
+        }
+        try
+        {
+            AzureConnectionStatus.Text = "Loading projects...";
+            var pat = await AzureCredential.ResolveAsync(organization, AzurePat.Password);
+            if (!CanApply()) return;
+
+            var available = await AwaitCurrentAzureProjectsAsync(AzureClient.LoadProjectsAsync(organization, pat), CanApply);
+            if (available is null) return;
+            AzureConnectionStatus.Text = $"Loaded {available.Count} project(s).";
+            var picker = new AzureProjectPickerWindow(available) { Owner = this };
+            var accepted = picker.ShowDialog() == true;
+            if (!CanApply() || !accepted) return;
+            foreach (var name in picker.Selected)
+            {
+                if (_azureProjects.Any(row => row.Organization.Equals(organization, StringComparison.OrdinalIgnoreCase) && row.Project.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
+                var project = NewAzureProject(organization, name);
+                Array(AzureSettings(), "projects").Add(project);
+                _azureProjects.Add(new AzureProjectRow(project));
+            }
+            Changed();
+            RebuildAzureTree();
+        }
+        catch (Exception error)
+        {
+            if (CanApply()) AzureConnectionStatus.Text = error.Message;
+        }
+    }
+
+    internal static async Task<IReadOnlyList<string>?> AwaitCurrentAzureProjectsAsync(
+        Task<IReadOnlyList<string>> load, Func<bool> canApply)
+    {
+        var available = await load;
+        return canApply() ? available : null;
     }
 
     private void DeletePat_Click(object sender, RoutedEventArgs e)
