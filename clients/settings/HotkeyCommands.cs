@@ -18,7 +18,7 @@ public partial class MainWindow
             if (hotkey is not null) { target.Text = hotkey; Changed(); }
             StatusText.Text = hotkey is null ? "Hotkey recording cancelled" : $"Recorded {hotkey}";
         };
-        try { _recorder.Start(); StatusText.Text = "Press a key combination (Esc cancels)"; }
+        try { _recorder.Start(); StatusText.Text = "Use A–Z, 0–9, F1–F24, or Space (Esc cancels)"; }
         catch (Exception error) { MessageBox.Show(this, error.Message, "Waypoint", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 }

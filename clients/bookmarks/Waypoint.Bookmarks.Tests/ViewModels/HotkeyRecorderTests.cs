@@ -18,4 +18,16 @@ public class HotkeyRecorderTests
         Assert.Null(HotkeyRecorder.BuildKeySpec(modifier, consumed, _ => false));
         Assert.Equal($"{name}+A", HotkeyRecorder.BuildKeySpec('A', consumed, _ => false));
     }
+
+    [Theory]
+    [InlineData(0x31, "Ctrl+1")]
+    [InlineData(0x39, "Ctrl+9")]
+    [InlineData(0x0D, null)]
+    [InlineData(0xBB, null)]
+    public void Recording_only_produces_key_names_the_launcher_can_parse(int key, string? expected)
+    {
+        var consumed = new HashSet<int> { 0xA2 };
+
+        Assert.Equal(expected, HotkeyRecorder.BuildKeySpec(key, consumed, _ => false));
+    }
 }

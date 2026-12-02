@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Interop;
 
 namespace Waypoint.Settings;
 
@@ -59,8 +58,7 @@ public sealed class HotkeyRecorder : IDisposable
 
     internal static string? BuildKeySpec(int key, IReadOnlySet<int> consumedKeys, Func<int, bool> pressed)
     {
-        if (key is VkControl or VkMenu or VkShift or VkLwin or VkRwin or (>= VkLeftShift and <= VkRightMenu))
-            return null;
+        if (KeyName(key) is not { } name) return null;
 
         // フックで消費した修飾キーは、フックが直接受け取った押下・解放から判定する。
         bool Down(int modifier) => consumedKeys.Contains(modifier) || pressed(modifier);
@@ -70,7 +68,7 @@ public sealed class HotkeyRecorder : IDisposable
         if (Down(VkMenu) || consumedKeys.Contains(VkLeftMenu) || consumedKeys.Contains(VkRightMenu)) parts.Add("Alt");
         if (Down(VkShift) || consumedKeys.Contains(VkLeftShift) || consumedKeys.Contains(VkRightShift)) parts.Add("Shift");
         if (Down(VkLwin) || Down(VkRwin)) parts.Add("Win");
-        parts.Add(KeyName(key));
+        parts.Add(name);
         return string.Join('+', parts);
     }
 
@@ -81,11 +79,13 @@ public sealed class HotkeyRecorder : IDisposable
     }
 
     private static bool Pressed(int key) => (GetAsyncKeyState(key) & 0x8000) != 0;
-    private static string KeyName(int key) => key switch
+    // 常駐部のホットキー解析が受け付けるキー名にそろえる。
+    private static string? KeyName(int key) => key switch
     {
+        >= '0' and <= '9' or >= 'A' and <= 'Z' => ((char)key).ToString(),
         >= 0x70 and <= 0x87 => $"F{key - 0x6F}",
-        0x20 => "Space", 0x0D => "Enter", 0x09 => "Tab", 0x2E => "Delete", 0x1B => "Esc",
-        _ => System.Windows.Input.KeyInterop.KeyFromVirtualKey(key).ToString(),
+        0x20 => "Space",
+        _ => null,
     };
 
     public void Stop()
