@@ -112,6 +112,19 @@ struct FocusRequest {
     focus_only: bool,
 }
 
+impl From<&TabTarget> for FocusRequest {
+    fn from(target: &TabTarget) -> Self {
+        Self {
+            kind: "focus",
+            browser: target.browser,
+            tab_id: target.tab_id,
+            window_id: target.window_id,
+            // 接続元が確定していれば、移動前のウィンドウ番号で弾かない。
+            focus_only: target.focus_only || target.source.is_some(),
+        }
+    }
+}
+
 /// 拡張からの JSON スナップショットを検証して返す。
 ///
 /// `WM_COPYDATA` は同一デスクトップ上の別プロセスからも送れるため、受信側でも
@@ -235,13 +248,7 @@ pub(crate) fn set_native_host_registry(
 /// ペイロードの寿命は呼び出し中だけでよい。停止した host が残っていても
 /// 実行操作を固めないよう、各 host への送信は 100ms で打ち切る。
 pub fn request_focus(target: &TabTarget) -> bool {
-    let Ok(payload) = serde_json::to_vec(&FocusRequest {
-        kind: "focus",
-        browser: target.browser,
-        tab_id: target.tab_id,
-        window_id: target.window_id,
-        focus_only: target.focus_only,
-    }) else {
+    let Ok(payload) = serde_json::to_vec(&FocusRequest::from(target)) else {
         return false;
     };
     let copy_data = COPYDATASTRUCT {
@@ -324,6 +331,26 @@ fn post_to_hosts(message: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_requests_with_a_known_browser_connection_can_follow_a_moved_tab() {
+        let mut target = TabTarget {
+            browser: Browser::Edge,
+            tab_id: 7,
+            window_id: 9,
+            url: "https://example.test/".into(),
+            source: None,
+            focus_only: false,
+        };
+        let broadcast = serde_json::to_value(FocusRequest::from(&target)).unwrap();
+        assert_eq!(broadcast["focusOnly"], false);
+
+        target.source = Some(crate::window_instance::WindowInstance { hwnd: 1, cookie: 2 });
+        let directed = serde_json::to_value(FocusRequest::from(&target)).unwrap();
+        assert_eq!(directed["focusOnly"], true);
+        assert_eq!(directed["tabId"], 7);
+        assert_eq!(directed["windowId"], 9);
+    }
 
     #[test]
     fn parses_a_tab_snapshot_without_persisting_extra_fields() {
