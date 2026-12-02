@@ -196,8 +196,12 @@ fn codex_rollout_id(stem: &str) -> Option<String> {
 
 /// 先頭と末尾の `CHUNK` バイトずつを返す。小さいファイルは両方とも全体になる。
 fn read_ends(path: &Path) -> Option<(String, String)> {
-    let mut file = File::open(path).ok()?;
+    let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
+    read_file_ends(file, len)
+}
+
+fn read_file_ends(mut file: File, len: u64) -> Option<(String, String)> {
     let mut head = Vec::new();
     (&mut file).take(CHUNK).read_to_end(&mut head).ok()?;
     if len <= CHUNK {
@@ -206,7 +210,8 @@ fn read_ends(path: &Path) -> Option<(String, String)> {
     }
     let mut tail = Vec::new();
     file.seek(SeekFrom::Start(len - CHUNK)).ok()?;
-    file.read_to_end(&mut tail).ok()?;
+    // ファイルが開いた後に伸びても、取得済みの長さまでで読み取りを止める。
+    file.take(CHUNK).read_to_end(&mut tail).ok()?;
     Some((
         String::from_utf8_lossy(&head).into_owned(),
         String::from_utf8_lossy(&tail).into_owned(),
