@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+mod session_files;
+use session_files::{claude_session_files, codex_rollout_files};
+
 /// セッション記録の先頭・末尾それぞれから読む量。
 ///
 /// Claude Code はタイトル (`ai-title` / `custom-title`) を会話の途中で
@@ -178,68 +181,6 @@ fn parse_cached(
     };
     next.insert(path.to_path_buf(), (modified, parsed.clone()));
     Some(parsed)
-}
-
-/// `projects/<プロジェクト>/<id>.jsonl` と更新日時。サブエージェントの記録
-/// (`<id>/subagents/…`) は再開の対象ではないので 1 階層目だけを見る。
-fn claude_session_files(projects: &Path) -> Vec<(PathBuf, SystemTime)> {
-    read_dir_entries(projects)
-        .into_iter()
-        .filter(|entry| entry.is_dir)
-        .flat_map(|project| read_dir_entries(&project.path))
-        .filter(|entry| entry.path.extension().is_some_and(|ext| ext == "jsonl"))
-        .filter_map(|entry| Some((entry.path, entry.modified?)))
-        .collect()
-}
-
-/// `sessions/<年>/<月>/<日>/rollout-*.jsonl` と更新日時。
-fn codex_rollout_files(sessions: &Path) -> Vec<(PathBuf, SystemTime)> {
-    let mut dirs = vec![sessions.to_path_buf()];
-    let mut files = Vec::new();
-    while let Some(dir) = dirs.pop() {
-        for entry in read_dir_entries(&dir) {
-            if entry.is_dir {
-                dirs.push(entry.path);
-            } else if entry.path.extension().is_some_and(|ext| ext == "jsonl")
-                && let Some(modified) = entry.modified
-            {
-                files.push((entry.path, modified));
-            }
-        }
-    }
-    files
-}
-
-struct DirItem {
-    path: PathBuf,
-    is_dir: bool,
-    modified: Option<SystemTime>,
-}
-
-/// ディレクトリの中身を、種別と更新日時つきで返す。
-///
-/// Windows の `DirEntry::metadata` は列挙で得た情報をそのまま返すので、
-/// 1 件ずつ `is_dir` / `metadata` で stat し直さずに済む。シンボリックリンクだけは
-/// 列挙の情報がリンク自身のものなので、リンク先を引き直す。
-fn read_dir_entries(dir: &Path) -> Vec<DirItem> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let mut meta = entry.metadata().ok()?;
-            if meta.file_type().is_symlink() {
-                meta = std::fs::metadata(&path).ok()?;
-            }
-            Some(DirItem {
-                is_dir: meta.is_dir(),
-                modified: meta.modified().ok(),
-                path,
-            })
-        })
-        .collect()
 }
 
 fn file_stem(path: &Path) -> Option<String> {
