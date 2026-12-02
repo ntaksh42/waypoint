@@ -23,10 +23,9 @@ pub fn lookup(url: &str) -> Option<Vec<u8>> {
 fn query(db_path: &Path, url: &str) -> Option<Vec<u8>> {
     // 実ファイルを直接開くとブラウザのロックと競合するため immutable で開く。
     // SQLite は URI 中のバックスラッシュを解釈しないのでスラッシュへ変換する。
-    let uri = format!(
-        "file:/{}?immutable=1",
-        db_path.to_string_lossy().replace('\\', "/")
-    );
+    let path = db_path.to_string_lossy().replace('\\', "/");
+    let path = crate::browser_history::encode_uri_path(&path);
+    let uri = format!("file:/{path}?immutable=1");
     let conn = Connection::open_with_flags(
         uri,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -57,4 +56,31 @@ fn profile_paths() -> Vec<PathBuf> {
     .into_iter()
     .filter(|path| path.exists())
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_favicons_from_profile_paths_with_sqlite_uri_characters() {
+        const URL: &str = "https://example.com/";
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        for suffix in ["plain", "with#hash", "with%20percent"] {
+            let path = std::env::temp_dir().join(format!("waypoint-favicons-{id:x}-{suffix}"));
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE icon_mapping (page_url TEXT, icon_id INTEGER);
+                 CREATE TABLE favicon_bitmaps (icon_id INTEGER, image_data BLOB, width INTEGER);
+                 INSERT INTO icon_mapping VALUES ('https://example.com/', 1);
+                 INSERT INTO favicon_bitmaps VALUES (1, x'010203', 16);",
+            )
+            .unwrap();
+            drop(db);
+
+            let icon = query(&path, URL);
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(icon, Some(vec![1, 2, 3]), "{suffix}");
+        }
+    }
 }
