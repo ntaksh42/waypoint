@@ -108,9 +108,10 @@ pub(crate) fn write_pull_requests(
     )
     .map_err(|error| error.to_string())?;
     {
+        // プロジェクト名が変わっても、リポジトリ ID と PR 番号は同じ。
         let mut statement = tx
             .prepare(
-                "INSERT INTO pull_requests
+                "INSERT OR REPLACE INTO pull_requests
              (organization, project, repository_id, repository_name, pull_request_id,
               title, status, created_by, created_by_id, creation_date, source_ref_name,
               target_ref_name, is_draft, web_url)
@@ -247,6 +248,39 @@ mod tests {
         assert_eq!(
             read_pull_requests(&conn, "org", "proj-b").unwrap(),
             vec![sample(2)]
+        );
+    }
+
+    #[test]
+    fn a_renamed_project_can_refresh_a_pull_request_still_cached_under_the_previous_name() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        schema(&conn);
+        write_pull_requests(&mut conn, "org", "old-project", &[sample(1)], &[]).unwrap();
+        write_pull_requests(&mut conn, "org", "unrelated", &[sample(2)], &[]).unwrap();
+        let mut updated = sample(1);
+        updated.title = "Title after project rename".into();
+
+        write_pull_requests(
+            &mut conn,
+            "org",
+            "new-project",
+            std::slice::from_ref(&updated),
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(
+            read_pull_requests(&conn, "org", "new-project").unwrap(),
+            [updated]
+        );
+        assert!(
+            read_pull_requests(&conn, "org", "old-project")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            read_pull_requests(&conn, "org", "unrelated").unwrap(),
+            [sample(2)]
         );
     }
 }
