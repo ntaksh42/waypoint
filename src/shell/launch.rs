@@ -1,7 +1,7 @@
 //! 外部 CLI / エディタでフォルダを開く (`ps ` / `ed ` / `cc ` / `codex `)。
 
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -51,26 +51,39 @@ pub fn open_editor(command: &str, path: &str) -> std::io::Result<()> {
 
     // `.cmd` / `.bat` は CreateProcessW が直接起動できないので cmd.exe を挟む。
     // VS Code が PATH へ置くのは `code.cmd` なので、既定値がこちらに来る。
-    // CREATE_NO_WINDOW を付けないとコンソールが一瞬開いて閉じる。
-    // フォルダ名の `&` や `%` を cmd.exe に解釈させないよう、パスはコマンド
-    // ラインへ載せず作業ディレクトリで渡して引数は `.` にする
     if is_batch_script(&program) {
-        return std::process::Command::new("cmd.exe")
-            .arg("/c")
-            .arg(&program)
-            .arg(".")
-            .current_dir(path)
-            // 作業ディレクトリは開く(信頼できない)フォルダなので、ラッパーが
-            // 呼ぶ引数なしのコマンド名をそこから拾わせない
-            .env("NoDefaultCurrentDirectoryInExePath", "1")
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .spawn()
-            .map(|_| ());
+        return batch_editor(&program, path).spawn().map(|_| ());
     }
     std::process::Command::new(&program)
         .arg(path)
         .spawn()
         .map(|_| ())
+}
+
+fn batch_editor(program: &Path, path: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("cmd.exe");
+    if matches!(
+        Path::new(path).components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    ) {
+        // cmd.exe の作業ディレクトリには UNC を使えない。引用符で囲んだ
+        // 環境変数を一度だけ展開し、共有先のパスをそのままラッパーへ渡す。
+        command
+            .args(["/d", "/v:off", "/s", "/c"])
+            .raw_arg(r#"""%WAYPOINT_EDITOR_SHIM%" "%WAYPOINT_EDITOR_FOLDER%"""#)
+            .env("WAYPOINT_EDITOR_SHIM", program)
+            // 末尾の区切り文字が exe へ転送されるときに閉じ引用符を消さないようにする。
+            .env("WAYPOINT_EDITOR_FOLDER", path.trim_end_matches(['\\', '/']));
+    } else {
+        // ローカルのフォルダ名を解釈させないよう、作業ディレクトリで渡す。
+        command.arg("/c").arg(program).arg(".").current_dir(path);
+    }
+    // ラッパーが呼ぶコマンドを作業ディレクトリから拾わせない。
+    command
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
+        .creation_flags(CREATE_NO_WINDOW.0);
+    command
 }
 
 /// Claude Code を Windows Terminal + PowerShell 7 で指定フォルダ・表示名付きで起動する。
@@ -402,6 +415,27 @@ mod tests {
         assert_eq!(lines.next(), Some(folder.to_str().unwrap()));
         assert_eq!(lines.next(), None, "余計なコマンドが実行された: {text}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn batch_editor_receives_the_unc_path_as_one_literal_argument() {
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let shim = std::env::temp_dir().join(format!("waypoint editor %OS% {id:x}.cmd"));
+        std::fs::write(&shim, "@echo off\r\necho %1\r\n").unwrap();
+        let folder = r"\\server\share\folder %OS% & !";
+        let output = batch_editor(&shim, &format!("{folder}\\")).output();
+        std::fs::remove_file(shim).unwrap();
+
+        let output = output.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("\"{folder}\"")
+        );
     }
 
     /// 開いたフォルダに置かれた実行ファイルを、ラッパー (.cmd) が引数なしの
