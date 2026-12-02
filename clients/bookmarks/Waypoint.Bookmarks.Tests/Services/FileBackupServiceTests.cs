@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using Waypoint.Bookmarks.Core.Diagnostics;
 using Waypoint.Settings.Bookmarks.Services;
@@ -81,6 +82,31 @@ public sealed class FileBackupServiceTests
         }
         finally
         {
+            foreach (var file in directory.GetFiles()) file.Delete();
+            directory.Delete();
+        }
+    }
+
+    [Fact]
+    public void Snapshot_filenames_use_the_same_calendar_as_rotation()
+    {
+        var directory = Directory.CreateTempSubdirectory("waypoint-bookmark-culture-");
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            var hebrew = (CultureInfo)CultureInfo.GetCultureInfo("he-IL").Clone();
+            hebrew.DateTimeFormat.Calendar = new HebrewCalendar();
+            CultureInfo.CurrentCulture = hebrew;
+            var clock = new FixedClock(new DateTimeOffset(2026, 12, 2, 13, 1, 2, TimeSpan.Zero));
+            new FileBackupService(directory.FullName, NullLog.Instance, clock).Save("{\"saved\":true}");
+
+            var backup = Assert.Single(directory.GetFiles("*.json"));
+            Assert.Equal("20261202-130102-000.json", backup.Name);
+            Assert.Equal("{\"saved\":true}", File.ReadAllText(backup.FullName));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
             foreach (var file in directory.GetFiles()) file.Delete();
             directory.Delete();
         }

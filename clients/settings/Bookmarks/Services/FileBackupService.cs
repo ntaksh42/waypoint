@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 using Waypoint.Bookmarks.Core.Diagnostics;
@@ -46,20 +47,20 @@ internal sealed class FileBackupService : IBackupService
 
     private void WriteSnapshot(string json)
     {
-        var timestamp = $"{_clock.GetLocalNow():yyyyMMdd-HHmmss-fff}";
+        var timestamp = _clock.GetLocalNow().ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
         var sequence = 0;
         // 古い連番が整理で消えていても、新しいスナップショットには続きの番号を使う。
         foreach (var previous in new DirectoryInfo(Directory).EnumerateFiles($"{timestamp}-*.json"))
         {
             if (!SnapshotName.IsMatch(previous.Name)) continue;
             var name = Path.GetFileNameWithoutExtension(previous.Name);
-            if (int.TryParse(name.AsSpan(timestamp.Length + 1), out var last))
+            if (int.TryParse(name.AsSpan(timestamp.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var last))
                 sequence = Math.Max(sequence, last + 1);
         }
 
         for (; ; sequence++)
         {
-            var name = sequence == 0 ? timestamp : $"{timestamp}-{sequence:D9}";
+            var name = sequence == 0 ? timestamp : string.Create(CultureInfo.InvariantCulture, $"{timestamp}-{sequence:D9}");
             var path = Path.Combine(Directory, name + ".json");
             FileStream stream;
             try { stream = File.Open(path, FileMode.CreateNew, FileAccess.Write); }
