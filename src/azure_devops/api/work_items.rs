@@ -199,7 +199,7 @@ pub(crate) fn fetch_work_items(
 /// プロジェクト全体を対象にする。WIQL は URL にプロジェクトを入れても組織全体を
 /// 検索するので、`[System.TeamProject]` の条件は常に付ける。
 fn recent_work_items_wiql(project: &AzureDevOpsProject) -> String {
-    let mut clauses = vec![team_project_clause(project)];
+    let mut clauses = vec![team_project_clause(&project.project)];
     if !project.interest_areas.is_empty() {
         let areas = project
             .interest_areas
@@ -231,12 +231,12 @@ fn recent_work_items_wiql(project: &AzureDevOpsProject) -> String {
 fn work_item_id_wiql(project: &AzureDevOpsProject, id: &str) -> String {
     format!(
         "SELECT [System.Id] FROM WorkItems WHERE [System.Id] = {id} AND {}",
-        team_project_clause(project)
+        team_project_clause(&project.project)
     )
 }
 
-fn team_project_clause(project: &AzureDevOpsProject) -> String {
-    format!("[System.TeamProject] = '{}'", wiql_escape(&project.project))
+pub(super) fn team_project_clause(project: &str) -> String {
+    format!("[System.TeamProject] = '{}'", wiql_escape(project))
 }
 
 /// WIQL の文字列リテラル内でシングルクォートをエスケープする。

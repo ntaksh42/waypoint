@@ -6,6 +6,15 @@ namespace Waypoint.Bookmarks.Tests.ViewModels;
 public class AzureProjectScopeTests
 {
     [Fact]
+    public void Assigned_area_suggestions_query_only_the_selected_project()
+    {
+        var query = AzureClient.AssignedAreaWiql("O'Brien project");
+
+        Assert.Contains("[System.TeamProject] = 'O''Brien project'", query);
+        Assert.Contains("[System.AssignedTo] = @Me", query);
+    }
+
+    [Fact]
     public void Loaded_choices_still_belong_to_the_same_project_after_case_and_whitespace_edits()
     {
         var row = new AzureProjectRow(new JsonObject());

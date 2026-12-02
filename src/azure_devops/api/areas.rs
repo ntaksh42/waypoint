@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::super::convert::{AreaNode, area_nodes, area_path_counts, encode_segment, json_i64};
 use super::http::{API_VERSION, get_json, http_client, post_json};
+use super::work_items::team_project_clause;
 
 /// 自分に割り当てられた Work Item から件数の多い順に Area Path を推薦する。
 /// 設定画面の Area Path ピッカーで「候補を提案」する材料に使う。
@@ -44,7 +45,7 @@ pub fn fetch_my_area_suggestions(
         &format!("{base}/_apis/wit/wiql?$top={MY_AREA_SUGGESTION_LIMIT}&api-version={API_VERSION}"),
         &pat,
         &json!({
-            "query": "SELECT [System.Id] FROM WorkItems WHERE [System.AssignedTo] = @Me"
+            "query": assigned_area_wiql(project)
         }),
     )?;
     let ids: Vec<i64> = query["workItems"]
@@ -67,4 +68,23 @@ pub fn fetch_my_area_suggestions(
         }),
     )?;
     Ok(area_path_counts(&items))
+}
+
+fn assigned_area_wiql(project: &str) -> String {
+    format!(
+        "SELECT [System.Id] FROM WorkItems WHERE {} AND [System.AssignedTo] = @Me",
+        team_project_clause(project)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assigned_area_suggestions_query_only_the_selected_project() {
+        let query = assigned_area_wiql("O'Brien project");
+        assert!(query.contains("[System.TeamProject] = 'O''Brien project'"));
+        assert!(query.contains("[System.AssignedTo] = @Me"));
+    }
 }

@@ -73,7 +73,8 @@ public static class AzureClient
     {
         using var client = CreateClient(pat);
         var baseUrl = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/{Uri.EscapeDataString(project)}";
-        using var response = await client.PostAsync($"{baseUrl}/_apis/wit/wiql?$top=200&api-version=7.1", new StringContent("{\"query\":\"Select [System.Id] From WorkItems Where [System.AssignedTo] = @Me\"}", Encoding.UTF8, "application/json"));
+        var wiql = new JsonObject { ["query"] = AssignedAreaWiql(project) };
+        using var response = await client.PostAsync($"{baseUrl}/_apis/wit/wiql?$top=200&api-version=7.1", new StringContent(wiql.ToJsonString(), Encoding.UTF8, "application/json"));
         response.EnsureSuccessStatusCode();
         var ids = (JsonNode.Parse(await response.Content.ReadAsStringAsync())?["workItems"] as JsonArray ?? [])
             .OfType<JsonObject>().Select(item => item["id"]?.GetValue<int?>()).Where(id => id is not null).Cast<int>().ToArray();
@@ -84,6 +85,12 @@ public static class AzureClient
         return (JsonNode.Parse(await areasResponse.Content.ReadAsStringAsync())?["value"] as JsonArray ?? [])
             .OfType<JsonObject>().Select(item => item["fields"]?["System.AreaPath"]?.GetValue<string>()).Where(path => !string.IsNullOrWhiteSpace(path)).Cast<string>()
             .GroupBy(path => path, StringComparer.OrdinalIgnoreCase).OrderByDescending(group => group.Count()).ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase).Select(group => $"{group.Key} ({group.Count()})").ToList();
+    }
+
+    internal static string AssignedAreaWiql(string project)
+    {
+        var escaped = project.Replace("'", "''", StringComparison.Ordinal);
+        return $"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '{escaped}' AND [System.AssignedTo] = @Me";
     }
 
     private static void CollectNodes(JsonObject node, string parent, List<string> names)
