@@ -32,7 +32,9 @@ internal sealed class FileBackupService : IBackupService
             WriteSnapshot(json);
             foreach (var old in new DirectoryInfo(Directory).EnumerateFiles("*.json")
                 .Where(file => SnapshotName.IsMatch(file.Name))
-                .OrderByDescending(file => Path.GetFileNameWithoutExtension(file.Name), StringComparer.Ordinal)
+                // ファイル名は現地時刻なので、夏時間の終了時には作成順と一致しない。
+                .OrderByDescending(file => file.CreationTimeUtc)
+                .ThenByDescending(file => Path.GetFileNameWithoutExtension(file.Name), StringComparer.Ordinal)
                 .Skip(KeepCount))
                 old.Delete();
         }

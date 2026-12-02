@@ -56,9 +56,39 @@ public sealed class FileBackupServiceTests
         }
     }
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    [Fact]
+    public void Rotation_keeps_the_new_backup_when_daylight_saving_time_ends()
+    {
+        var directory = Directory.CreateTempSubdirectory("waypoint-bookmark-dst-");
+        try
+        {
+            var timeZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+            var before = new FixedClock(new DateTimeOffset(2026, 11, 1, 5, 59, 0, TimeSpan.Zero), timeZone);
+            var after = new FixedClock(new DateTimeOffset(2026, 11, 1, 6, 0, 0, TimeSpan.Zero), timeZone);
+            Assert.True(before.GetLocalNow().DateTime > after.GetLocalNow().DateTime);
+
+            var service = new FileBackupService(directory.FullName, NullLog.Instance, before);
+            for (var index = 1; index <= 30; index++)
+                service.Save($"{{\"snapshot\":{index}}}");
+            foreach (var previous in directory.GetFiles("*.json"))
+                previous.CreationTimeUtc = directory.CreationTimeUtc.AddSeconds(-1);
+            new FileBackupService(directory.FullName, NullLog.Instance, after).Save("{\"snapshot\":31}");
+
+            var payloads = directory.GetFiles("*.json").Select(file => File.ReadAllText(file.FullName)).ToList();
+            Assert.Equal(30, payloads.Count);
+            Assert.Contains("{\"snapshot\":31}", payloads);
+            Assert.DoesNotContain("{\"snapshot\":1}", payloads);
+        }
+        finally
+        {
+            foreach (var file in directory.GetFiles()) file.Delete();
+            directory.Delete();
+        }
+    }
+
+    private sealed class FixedClock(DateTimeOffset now, TimeZoneInfo? timeZone = null) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
-        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+        public override TimeZoneInfo LocalTimeZone => timeZone ?? TimeZoneInfo.Utc;
     }
 }
