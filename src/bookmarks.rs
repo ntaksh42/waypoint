@@ -10,6 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use crate::url_key::duplicate_key;
 
@@ -22,25 +23,29 @@ pub struct Bookmark {
 }
 
 #[derive(Deserialize)]
-struct BookmarksFile {
-    roots: Roots,
+struct BookmarksFile<'a> {
+    #[serde(borrow)]
+    roots: Roots<'a>,
 }
 
 #[derive(Deserialize)]
-struct Roots {
-    bookmark_bar: Option<Node>,
-    other: Option<Node>,
-    synced: Option<Node>,
+struct Roots<'a> {
+    #[serde(borrow)]
+    bookmark_bar: Option<Node<'a>>,
+    #[serde(borrow)]
+    other: Option<Node<'a>>,
+    #[serde(borrow)]
+    synced: Option<Node<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Node {
+struct Node<'a> {
     name: String,
     #[serde(rename = "type")]
     kind: String,
     url: Option<String>,
-    #[serde(default)]
-    children: Vec<Node>,
+    #[serde(default, borrow)]
+    children: Vec<&'a RawValue>,
 }
 
 /// ファイルごとの更新日時・サイズと、そのときに読み取った結果。
@@ -108,8 +113,8 @@ fn dedup(bookmarks: Vec<Bookmark>) -> Vec<Bookmark> {
 
 fn read_file(path: &Path) -> Option<Vec<Bookmark>> {
     let text = fs::read_to_string(path).ok()?;
-    let file = match serde_json::from_str::<BookmarksFile>(&text) {
-        Ok(file) => file,
+    match parse_bookmarks(&text) {
+        Ok(bookmarks) => Some(bookmarks),
         Err(e) => {
             // ブラウザが書き込み中に読むと壊れた JSON を掴むことがある。
             // 無言でスキップすると「ブックマークが急に消えた」ように
@@ -118,42 +123,62 @@ fn read_file(path: &Path) -> Option<Vec<Bookmark>> {
                 "bookmarks: failed to parse {}: {e}",
                 path.display()
             ));
-            return None;
+            None
         }
-    };
+    }
+}
+
+fn parse_bookmarks(text: &str) -> serde_json::Result<Vec<Bookmark>> {
+    // Chromium の同期上限 (200 階層) を読み込めるようにしつつ、再解析の回数を制限する。
+    const MAX_DEPTH: usize = 256;
+
+    let file: BookmarksFile<'_> = serde_json::from_str(text)?;
     let mut bookmarks = Vec::new();
     for root in [file.roots.bookmark_bar, file.roots.other, file.roots.synced]
         .into_iter()
         .flatten()
     {
         // ルート自体の名前 ("お気に入りバー" など) はパンくずに出さない
-        for child in &root.children {
-            collect(child, &mut Vec::new(), &mut bookmarks);
-        }
-    }
-    Some(bookmarks)
-}
-
-fn collect(node: &Node, parents: &mut Vec<String>, out: &mut Vec<Bookmark>) {
-    match node.kind.as_str() {
-        "url" => {
-            if let Some(url) = &node.url {
-                out.push(Bookmark {
-                    name: node.name.clone(),
-                    url: url.clone(),
+        let mut parents = Vec::new();
+        let mut levels = vec![(true, root.children.into_iter())];
+        // 各回で直接の子だけを解釈する。深いツリーでも JSON の再帰上限に達しない。
+        while let Some((visible, children)) = levels.last_mut() {
+            let Some(child) = children.next() else {
+                if *visible {
+                    parents.pop();
+                }
+                levels.pop();
+                continue;
+            };
+            let Node {
+                name,
+                kind,
+                url,
+                children,
+            } = serde_json::from_str(child.get())?;
+            let folder = *visible && kind == "folder";
+            if folder && !children.is_empty() {
+                parents.push(name);
+            } else if *visible
+                && kind == "url"
+                && let Some(url) = url
+            {
+                bookmarks.push(Bookmark {
+                    name,
+                    url,
                     breadcrumb: parents.join(" > "),
                 });
             }
-        }
-        "folder" => {
-            parents.push(node.name.clone());
-            for child in &node.children {
-                collect(child, parents, out);
+
+            if !children.is_empty() {
+                if levels.len() > MAX_DEPTH {
+                    return Err(serde::de::Error::custom("bookmark tree is too deep"));
+                }
+                levels.push((folder, children.into_iter()));
             }
-            parents.pop();
         }
-        _ => {}
     }
+    Ok(bookmarks)
 }
 
 fn profile_paths() -> Vec<PathBuf> {
@@ -192,7 +217,7 @@ mod tests {
 
     #[test]
     fn flattens_nested_folders_into_a_breadcrumb() {
-        let file: BookmarksFile = serde_json::from_str(
+        let bookmarks = parse_bookmarks(
             r#"{
                 "roots": {
                     "bookmark_bar": {
@@ -216,11 +241,6 @@ mod tests {
         )
         .unwrap();
 
-        let mut bookmarks = Vec::new();
-        for child in &file.roots.bookmark_bar.as_ref().unwrap().children {
-            collect(child, &mut Vec::new(), &mut bookmarks);
-        }
-
         assert_eq!(
             bookmarks,
             vec![
@@ -235,6 +255,37 @@ mod tests {
                     breadcrumb: "".into(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn reads_a_profile_with_two_hundred_nested_folders() {
+        let folder = r#"{"name":"Folder","type":"folder","children":["#;
+        let url = r#"{"name":"Deep link","type":"url","url":"https://example.com/"}"#;
+        let json = format!(
+            r#"{{"roots":{{"bookmark_bar":{}{}{}{}{}}}}}"#,
+            folder,
+            folder.repeat(200),
+            url,
+            "]}".repeat(200),
+            "]}",
+        );
+        let path = std::env::temp_dir().join(format!(
+            "waypoint-deep-bookmarks-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id(),
+        ));
+        fs::write(&path, json).unwrap();
+        let bookmarks = read_file(&path);
+        fs::remove_file(path).unwrap();
+
+        assert_eq!(
+            bookmarks.unwrap(),
+            vec![Bookmark {
+                name: "Deep link".into(),
+                url: "https://example.com/".into(),
+                breadcrumb: vec!["Folder"; 200].join(" > "),
+            }],
         );
     }
 }

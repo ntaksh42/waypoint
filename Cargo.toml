@@ -51,7 +51,7 @@ windows = { version = "0.62", features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: 設定ファイルは手編集を想定するため、保存で項目順を入れ替えない
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
