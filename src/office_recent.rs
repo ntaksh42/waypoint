@@ -69,12 +69,18 @@ fn parse_item(value: &str) -> Option<(i64, &str)> {
 }
 
 fn display_name(location: &str) -> String {
-    let last = location
+    let is_web = crate::shell::is_web_url(location);
+    let display_path = if is_web {
+        location.split(['?', '#']).next().unwrap_or(location)
+    } else {
+        location
+    };
+    let last = display_path
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(location);
-    if crate::shell::is_web_url(location) {
+        .unwrap_or(display_path);
+    if is_web {
         crate::editor_workspaces::decode(last).unwrap_or_else(|| last.to_string())
     } else {
         last.to_string()
@@ -197,6 +203,16 @@ mod tests {
         assert_eq!(
             display_name("https://contoso.sharepoint.com/sites/a/%E8%B3%87%E6%96%99%20v2.pptx"),
             "資料 v2.pptx"
+        );
+    }
+
+    #[test]
+    fn cloud_document_name_ignores_the_url_query_and_fragment() {
+        assert_eq!(
+            display_name(
+                "https://contoso.sharepoint.com/sites/a/Budget%20%231.xlsx?source=/recent#summary"
+            ),
+            "Budget #1.xlsx"
         );
     }
 }
