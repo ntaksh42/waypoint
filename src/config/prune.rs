@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Config, Item, expand};
+use super::{Config, Item, expand, parse_json};
 use serde_json::Value;
 
 /// 自動削除する前の `config.json` の退避名 (FR-7.8)。1 世代だけ残す。
@@ -27,7 +27,7 @@ pub(crate) fn save_pruned_config(
 ) -> std::io::Result<Option<PrunedConfig>> {
     let _write = super::write_lock::ConfigWriteLock::acquire(config_path)?;
     let original = std::fs::read_to_string(config_path)?;
-    let mut on_disk: Config = serde_json::from_str(&original).map_err(std::io::Error::other)?;
+    let mut on_disk: Config = parse_json(&original).map_err(std::io::Error::other)?;
     if let Ok(shared) = std::fs::read_to_string(config_path.with_file_name("shared.json")) {
         super::merge_shared_settings_text(&mut on_disk, &shared);
     }
@@ -36,7 +36,7 @@ pub(crate) fn save_pruned_config(
         return Ok(None);
     }
     // 設定画面や他のバージョンが保存した、現行の Config 型にないフィールドも残す。
-    let mut document = serde_json::from_str(&original).map_err(std::io::Error::other)?;
+    let mut document = parse_json(&original).map_err(std::io::Error::other)?;
     let removed = prune_document(&mut document, &mut on_disk, missing)?;
     if removed.is_empty() {
         return Ok(None);

@@ -6,8 +6,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{
-    AzureDevOpsProject, AzureDevOpsSettings, Config, Settings, config_path, write_atomic,
-    write_lock::ConfigWriteLock,
+    AzureDevOpsProject, AzureDevOpsSettings, Config, Settings, config_path, parse_json,
+    write_atomic, write_lock::ConfigWriteLock,
 };
 
 pub(crate) fn save_azure_optimization(
@@ -28,12 +28,12 @@ fn save_at(
         }
         result => result?,
     };
-    let mut config: Value = serde_json::from_str(&original).map_err(io::Error::other)?;
-    let typed: Config = serde_json::from_str(&original).map_err(io::Error::other)?;
+    let mut config: Value = parse_json(&original).map_err(io::Error::other)?;
+    let typed: Config = parse_json(&original).map_err(io::Error::other)?;
     let shared_path = path.with_file_name("shared.json");
     let shared = std::fs::read_to_string(&shared_path).ok().and_then(|text| {
-        let settings: Settings = serde_json::from_str(&text).ok()?;
-        let value: Value = serde_json::from_str(&text).ok()?;
+        let settings: Settings = parse_json(&text).ok()?;
+        let value: Value = parse_json(&text).ok()?;
         value
             .is_object()
             .then_some((settings.quick_launch.azure_devops, value))

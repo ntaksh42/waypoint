@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Config, Item, write_atomic, write_lock::ConfigWriteLock};
+use super::{Config, Item, parse_json, write_atomic, write_lock::ConfigWriteLock};
 
 pub(crate) fn save_favorite(path: &Path, item: Item) -> io::Result<Option<Config>> {
     let _write = ConfigWriteLock::acquire(path)?;
@@ -15,8 +15,8 @@ pub(crate) fn save_favorite(path: &Path, item: Item) -> io::Result<Option<Config
         }
         result => result?,
     };
-    let mut config: Config = serde_json::from_str(&original).map_err(io::Error::other)?;
-    let mut document: Value = serde_json::from_str(&original).map_err(io::Error::other)?;
+    let mut config: Config = parse_json(&original).map_err(io::Error::other)?;
+    let mut document: Value = parse_json(&original).map_err(io::Error::other)?;
     let raw_item = serde_json::to_value(&item).map_err(io::Error::other)?;
     if !config.add_item_if_new(item) {
         return Ok(None);

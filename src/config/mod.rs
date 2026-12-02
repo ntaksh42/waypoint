@@ -312,7 +312,7 @@ fn load_at(path: &Path) -> LoadOutcome {
         // 失われる。.bak.json が残っていればまずそちらを試す
         let bak = path.with_extension("bak.json");
         if let Ok(text) = std::fs::read_to_string(&bak)
-            && let Ok(mut cfg) = serde_json::from_str::<Config>(&text)
+            && let Ok(mut cfg) = parse_json::<Config>(&text)
         {
             crate::panic_log::record(
                 "config.json が見つからず .bak.json から復元した (中断された保存の可能性)",
@@ -332,7 +332,7 @@ fn load_at(path: &Path) -> LoadOutcome {
     }
 
     match std::fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str::<Config>(&text) {
+        Ok(text) => match parse_json::<Config>(&text) {
             Ok(mut cfg) => {
                 apply_shared_settings(&mut cfg, &shared_path);
                 LoadOutcome::Loaded(cfg)
@@ -356,9 +356,14 @@ fn apply_shared_settings(cfg: &mut Config, path: &Path) {
 /// `apply_shared_settings` からパス解決を切り離した本体。
 /// テキストが `Settings` としてパースできれば `cfg.settings` を差し替える。
 fn merge_shared_settings_text(cfg: &mut Config, text: &str) {
-    if let Ok(settings) = serde_json::from_str::<Settings>(text) {
+    if let Ok(settings) = parse_json::<Settings>(text) {
         cfg.settings = settings;
     }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    // Windows のエディターが付ける UTF-8 BOM を、設定画面と同じように読み飛ばす。
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
 /// 設定を保存する。temp に書いてから置換し、途中状態を残さない (FR-7.3) 。

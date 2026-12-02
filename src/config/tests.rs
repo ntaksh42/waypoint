@@ -328,3 +328,32 @@ fn a_stale_initialization_cannot_overwrite_another_writers_config() {
     );
     assert!(!initialized_shared);
 }
+
+#[test]
+fn windows_edited_configuration_accepts_a_utf8_byte_order_mark() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let dir = std::env::temp_dir().join(format!("waypoint-config-bom-{id:x}"));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.json");
+    let shared = dir.join("shared.json");
+    std::fs::write(
+        &path,
+        concat!(
+            "\u{feff}",
+            r#"{"items":[{"type":"folder","name":"Work","path":"C:\\work"}]}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(&shared, "\u{feff}{\"pruneMissingItems\":false}").unwrap();
+
+    let loaded = super::load_at(&path);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(shared).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+
+    let super::LoadOutcome::Loaded(config) = loaded else {
+        panic!("configuration written with a UTF-8 BOM should load");
+    };
+    assert_eq!(config.item_paths(), [r"C:\work"]);
+    assert!(!config.settings.prune_missing_items);
+}
