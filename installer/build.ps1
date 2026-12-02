@@ -36,13 +36,13 @@ $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^versio
 if (-not $version) { throw 'Cargo.toml から version を読めませんでした' }
 Write-Host "version = $version"
 
-# --- 常駐中だとリンクに失敗するので落とす ---
-Get-Process waypoint, waypoint-settings -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Host "  実行中の $($_.ProcessName) (PID $($_.Id)) を終了します"
-    Stop-Process -Id $_.Id -Force
-}
-
 if (-not $SkipBuild) {
+    # 常駐中だとリンクに失敗するので、再ビルドするときだけ終了する。
+    Get-Process waypoint, waypoint-settings -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Host "  実行中の $($_.ProcessName) (PID $($_.Id)) を終了します"
+        Stop-Process -Id $_.Id -Force
+    }
+
     # 設定画面は build.rs も同じ内容で publish するが、あちらは失敗しても
     # 警告どまり (設定画面が無くても常駐部は動くため)。配布物では欠落を
     # 許さないので、ここは明示的に publish して失敗を throw する。
