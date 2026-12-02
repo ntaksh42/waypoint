@@ -251,10 +251,12 @@ impl Entry {
     /// は Everything の結果 (ファイル / フォルダ両方あり得る) なので、
     /// 実際のパスを見てどちらか判定する。
     pub fn to_item(&self) -> Option<Item> {
+        // 検索結果は展開済みのパスなので、設定の環境変数として再解釈させない。
+        let literal_path = || self.path.replace('%', "%%");
         match &self.action {
             Action::OpenFolder(open) => Some(Item::Folder {
                 name: self.name.clone(),
-                path: self.path.clone(),
+                path: literal_path(),
                 open: Some(*open),
                 icon: None,
                 show_branch: false,
@@ -262,7 +264,7 @@ impl Entry {
             Action::OpenWithDefaultHandler if std::path::Path::new(&self.path).is_dir() => {
                 Some(Item::Folder {
                     name: self.name.clone(),
-                    path: self.path.clone(),
+                    path: literal_path(),
                     open: None,
                     icon: None,
                     show_branch: false,
@@ -270,7 +272,7 @@ impl Entry {
             }
             Action::OpenWithDefaultHandler | Action::LaunchApp => Some(Item::File {
                 name: self.name.clone(),
-                path: self.path.clone(),
+                path: literal_path(),
                 icon: None,
             }),
             Action::FocusWindow(_)

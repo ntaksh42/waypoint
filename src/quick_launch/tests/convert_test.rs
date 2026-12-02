@@ -127,6 +127,27 @@ fn open_folder_entry_converts_to_folder_item_with_same_open_mode() {
     );
 }
 
+#[test]
+fn favorite_can_be_readded_with_a_literal_percent_in_its_path() {
+    let entry = path_entry(r"C:\Coverage 90%").unwrap();
+    let mut config = Config {
+        items: vec![Item::Folder {
+            name: entry.name.clone(),
+            path: entry.path.clone(),
+            open: None,
+            icon: None,
+            show_branch: false,
+        }],
+        ..Config::default()
+    };
+    assert!(config.item_paths().is_empty());
+
+    let favorite = entry.to_item().unwrap();
+    assert!(config.add_item_if_new(favorite.clone()));
+    assert_eq!(config.item_paths(), [entry.path]);
+    assert!(!config.add_item_if_new(favorite));
+}
+
 /// FocusWindow / OpenUrl は config へ永続化できないので、
 /// お気に入り登録の対象外として None を返す。
 #[test]

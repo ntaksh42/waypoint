@@ -226,8 +226,8 @@ impl Config {
     /// 追加した場合は true を返す。
     pub fn add_item_if_new(&mut self, item: Item) -> bool {
         if item_path(&item).is_some_and(|path| {
-            let path = expand(path, &self.variables).unwrap_or_else(|| path.to_string());
-            contains_path(&self.items, &path, &self.variables)
+            let key = favorite_path_key(path, &self.variables);
+            contains_path(&self.items, &key, &self.variables)
         }) {
             return false;
         }
@@ -243,15 +243,25 @@ fn item_path(item: &Item) -> Option<&str> {
     }
 }
 
-fn contains_path(items: &[Item], path: &str, variables: &BTreeMap<String, String>) -> bool {
+fn favorite_path_key(path: &str, variables: &BTreeMap<String, String>) -> (String, bool) {
+    // 展開できなかった古い項目で、同じ実パスの登録を妨げない。
+    let expanded = expand(path, variables);
+    (
+        expanded.as_deref().unwrap_or(path).to_lowercase(),
+        expanded.is_some(),
+    )
+}
+
+fn contains_path(
+    items: &[Item],
+    key: &(String, bool),
+    variables: &BTreeMap<String, String>,
+) -> bool {
     items.iter().any(|item| match item {
         Item::Folder { path: p, .. } | Item::File { path: p, .. } => {
-            expand(p, variables)
-                .unwrap_or_else(|| p.clone())
-                .to_lowercase()
-                == path.to_lowercase()
+            favorite_path_key(p, variables) == *key
         }
-        Item::Submenu { items, .. } => contains_path(items, path, variables),
+        Item::Submenu { items, .. } => contains_path(items, key, variables),
         _ => false,
     })
 }
