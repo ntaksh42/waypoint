@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_SYSTEM};
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW, SetWindowTextW};
@@ -25,9 +26,6 @@ use crate::quick_launch::{
 
 /// 一覧表示と巡回に使う最大件数。補完の照合では全件を使う。
 const MAX_VISIBLE_DIRS: usize = 200;
-/// ファイル属性 `FILE_ATTRIBUTE_SYSTEM`。`$Recycle.Bin` や互換用ジャンクションを除く。
-const ATTRIBUTE_SYSTEM: u32 = 0x4;
-
 /// 列挙済みのディレクトリ一覧 (`dir` は末尾 `\` 付き)。同じ親の間は使い回す。
 pub(in crate::quick_launch_window) struct PathList {
     pub dir: String,
@@ -180,8 +178,13 @@ fn list_dirs(dir: &str) -> Vec<String> {
         .flatten()
         // `DirEntry::metadata` は列挙で得た情報で、追加の stat を伴わない
         .filter(|e| {
-            e.metadata()
-                .is_ok_and(|m| m.is_dir() && m.file_attributes() & ATTRIBUTE_SYSTEM == 0)
+            e.metadata().is_ok_and(|metadata| {
+                // ディレクトリへのシンボリックリンクにも DIRECTORY 属性は付く。
+                // $Recycle.Bin や互換用ジャンクションは SYSTEM 属性で除く。
+                let attributes = metadata.file_attributes();
+                attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+                    && attributes & FILE_ATTRIBUTE_SYSTEM.0 == 0
+            })
         })
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
@@ -410,6 +413,40 @@ mod tests {
 
         assert_eq!(take_reply(&slot, 1), None);
         assert_eq!(take_reply(&slot, 2), Some(reply));
+    }
+
+    #[test]
+    fn tab_lists_directory_symlinks_but_skips_file_symlinks() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        use windows::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let root = std::env::temp_dir().join(format!("waypoint-path-symlinks-{id:x}"));
+        let target = root.join("target");
+        let directory_link = root.join("link");
+        std::fs::create_dir_all(&target).unwrap();
+        if let Err(error) = symlink_dir(&target, &directory_link) {
+            std::fs::remove_dir(&target).unwrap();
+            std::fs::remove_dir(&root).unwrap();
+            // 開発者モードも管理者権限も無い Windows ではリンクを作成できない。
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_PRIVILEGE_NOT_HELD.0 as i32)
+            );
+            return;
+        }
+        let file = root.join("file");
+        let file_link = root.join("file-link");
+        std::fs::write(&file, []).unwrap();
+        symlink_file(&file, &file_link).unwrap();
+
+        let names = list_dirs(root.to_str().unwrap());
+        std::fs::remove_file(&file_link).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&directory_link).unwrap();
+        std::fs::remove_dir(&target).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        assert_eq!(names, ["link", "target"]);
     }
 
     #[test]
