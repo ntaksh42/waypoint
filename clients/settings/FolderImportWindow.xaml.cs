@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Windows;
 
@@ -7,6 +8,7 @@ namespace Waypoint.Settings;
 public partial class FolderImportWindow : Window
 {
     private FolderImportNode? _root;
+    private readonly bool _hasUnresolvedConfiguredPath;
     public JsonObject? ResultItem { get; private set; }
     public List<JsonObject>? ResultChildren { get; private set; }
 
@@ -18,13 +20,40 @@ public partial class FolderImportWindow : Window
         Depth.SelectionChanged += (_, _) => ClearPreview();
     }
 
-    public FolderImportWindow(string rootPath) : this()
+    public FolderImportWindow(string rootPath, Func<string, string?>? findVariable = null) : this()
     {
-        Title = $"Import subfolders — {System.IO.Path.GetFileName(rootPath.TrimEnd(System.IO.Path.DirectorySeparatorChar))}";
-        RootPath.Text = rootPath;
+        var resolved = ResolveConfiguredPath(rootPath, findVariable);
+        _hasUnresolvedConfiguredPath = resolved is null;
+        RootPath.Text = resolved ?? rootPath;
+        Title = $"Import subfolders — {System.IO.Path.GetFileName(RootPath.Text.TrimEnd(System.IO.Path.DirectorySeparatorChar))}";
         RootPath.IsReadOnly = true;
         BrowseButton.IsEnabled = false;
         Loaded += (_, _) => Preview_Click(this, new RoutedEventArgs());
+    }
+
+    internal static string? ResolveConfiguredPath(string path, Func<string, string?>? findVariable)
+    {
+        // 常駐部と同じく、ユーザー変数を展開した後で環境変数を展開する。
+        var withUserVariables = ExpandTokens(path, '{', '}', name => findVariable?.Invoke(name));
+        return withUserVariables is null ? null : ExpandTokens(withUserVariables, '%', '%', name =>
+            name.Length == 0 ? "%" : Environment.GetEnvironmentVariable(name));
+    }
+
+    private static string? ExpandTokens(string path, char opening, char closing, Func<string, string?> resolve)
+    {
+        var start = path.IndexOf(opening);
+        if (start < 0) return path;
+        var result = new StringBuilder(path.Length);
+        var copied = 0;
+        while (start >= 0)
+        {
+            var end = path.IndexOf(closing, start + 1);
+            if (end < 0 || resolve(path[(start + 1)..end]) is not { } value) return null;
+            result.Append(path.AsSpan(copied, start - copied)).Append(value);
+            copied = end + 1;
+            start = path.IndexOf(opening, copied);
+        }
+        return result.Append(path.AsSpan(copied)).ToString();
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)
@@ -38,6 +67,7 @@ public partial class FolderImportWindow : Window
         ClearPreview();
         try
         {
+            if (_hasUnresolvedConfiguredPath) throw new InvalidDataException("The folder path contains an unresolved variable.");
             if (!int.TryParse((Depth.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Content?.ToString(), out var depth)) depth = 2;
             _root = FolderImportNode.Scan(RootPath.Text.Trim(), depth);
             PreviewTree.ItemsSource = new[] { _root };

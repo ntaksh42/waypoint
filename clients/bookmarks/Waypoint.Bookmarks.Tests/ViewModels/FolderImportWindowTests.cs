@@ -35,6 +35,41 @@ public class FolderImportWindowTests
     }
 
     [Fact]
+    public async Task Subfolders_dialog_resolves_environment_variables_in_a_saved_path()
+    {
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new FolderImportWindow("%TEMP%");
+                try
+                {
+                    var input = (TextBox)window.FindName("RootPath");
+                    Assert.Equal(Environment.GetEnvironmentVariable("TEMP"), input.Text);
+                }
+                finally { window.Close(); }
+                complete.TrySetResult();
+            }
+            catch (Exception error) { complete.TrySetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await complete.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public void Resolving_a_saved_import_path_uses_user_variables_before_environment_variables()
+    {
+        static string? FindVariable(string name) => name == "Workspace" ? @"%TEMP%\Project 90%%" : null;
+        Assert.Equal(
+            $@"{Environment.GetEnvironmentVariable("TEMP")}\Project 90%\Child",
+            FolderImportWindow.ResolveConfiguredPath(@"{Workspace}\Child", FindVariable));
+        Assert.Null(FolderImportWindow.ResolveConfiguredPath(@"{Missing}\Child", FindVariable));
+        Assert.Null(FolderImportWindow.ResolveConfiguredPath(@"C:\Incomplete%", FindVariable));
+    }
+
+    [Fact]
     public void Importing_a_relative_folder_saves_absolute_paths()
     {
         var relative = $"waypoint-import-{Guid.NewGuid():N}";

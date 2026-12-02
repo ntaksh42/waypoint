@@ -171,7 +171,7 @@ public partial class MainWindow
     {
         if (_selectedMenu is null || ItemsGrid.SelectedItem is not ItemRow row || row.Type != "folder") return;
         var path = row.Item["path"]?.GetValue<string>() ?? "";
-        var dialog = new FolderImportWindow(path) { Owner = this };
+        var dialog = new FolderImportWindow(path, name => _variables.FirstOrDefault(row => row.Name == name)?.Value) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.ResultChildren is not { Count: > 0 } children) return;
         ConvertFolderToSubmenu(row.Item, children);
         Changed();
