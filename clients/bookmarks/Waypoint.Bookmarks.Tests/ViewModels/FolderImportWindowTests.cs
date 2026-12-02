@@ -70,6 +70,18 @@ public class FolderImportWindowTests
     }
 
     [Fact]
+    public void Importing_folder_names_with_percent_signs_preserves_the_literal_paths()
+    {
+        var root = new FolderImportNode("Coverage", @"C:\Coverage 90%");
+        var child = new FolderImportNode("Literal", @"C:\Coverage 90%\%TEMP%");
+        root.Children.Add(child);
+
+        var items = root.ToItem()!["items"]!.AsArray();
+        Assert.Equal(root.Path, FolderImportWindow.ResolveConfiguredPath(items[0]!["path"]!.GetValue<string>(), null));
+        Assert.Equal(child.Path, FolderImportWindow.ResolveConfiguredPath(items[1]!["path"]!.GetValue<string>(), null));
+    }
+
+    [Fact]
     public void Importing_a_relative_folder_saves_absolute_paths()
     {
         var relative = $"waypoint-import-{Guid.NewGuid():N}";

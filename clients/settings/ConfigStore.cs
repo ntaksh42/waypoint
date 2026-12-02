@@ -124,6 +124,9 @@ public sealed class ConfigStore
 
     internal bool ChangedOnDisk(DiskVersion diskVersion) => diskVersion != _diskVersion;
 
+    // 実ファイルのパスに含まれる % は、常駐部の環境変数展開から外す。
+    internal static string EscapePathPercents(string path) => path.Replace("%", "%%");
+
     public JsonObject Settings => RequireObject(Root, "settings");
     public JsonObject Variables => RequireObject(Root, "variables");
     public JsonArray Items => RequireArray(Root, "items");
