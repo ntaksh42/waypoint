@@ -7,6 +7,28 @@ namespace Waypoint.Bookmarks.Tests.Services;
 public sealed class FileBackupServiceTests
 {
     [Fact]
+    public void Snapshots_written_at_the_same_time_keep_the_newest_thirty()
+    {
+        var directory = Directory.CreateTempSubdirectory("waypoint-bookmark-collision-");
+        try
+        {
+            var clock = new FixedClock(new DateTimeOffset(2026, 12, 2, 13, 1, 2, TimeSpan.Zero));
+            var service = new FileBackupService(directory.FullName, NullLog.Instance, clock);
+            for (var index = 1; index <= 32; index++)
+                service.Save($"{{\"snapshot\":{index}}}");
+
+            var payloads = directory.GetFiles("*.json").Select(file => File.ReadAllText(file.FullName)).Order();
+            var expected = Enumerable.Range(3, 30).Select(index => $"{{\"snapshot\":{index}}}").Order();
+            Assert.Equal(expected, payloads);
+        }
+        finally
+        {
+            foreach (var file in directory.GetFiles()) file.Delete();
+            directory.Delete();
+        }
+    }
+
+    [Fact]
     public void Rotation_counts_only_waypoint_snapshots_and_keeps_other_json_files()
     {
         var directory = Directory.CreateTempSubdirectory("waypoint-bookmark-rotation-");
@@ -32,5 +54,11 @@ public sealed class FileBackupServiceTests
             foreach (var file in directory.GetFiles()) file.Delete();
             directory.Delete();
         }
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
     }
 }

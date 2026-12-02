@@ -9,15 +9,17 @@ internal sealed class FileBackupService : IBackupService
 {
     private const int KeepCount = 30;
     private static readonly Regex SnapshotName = new(
-        @"\A[0-9]{8}-[0-9]{6}-[0-9]{3}\.json\z",
+        @"\A[0-9]{8}-[0-9]{6}-[0-9]{3}(?:-[0-9]{9})?\.json\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private readonly ILog _log;
+    private readonly TimeProvider _clock;
 
-    public FileBackupService(string directory, ILog log)
+    public FileBackupService(string directory, ILog log, TimeProvider? clock = null)
     {
         Directory = directory;
         _log = log;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public string Directory { get; }
@@ -27,16 +29,44 @@ internal sealed class FileBackupService : IBackupService
         try
         {
             System.IO.Directory.CreateDirectory(Directory);
-            File.WriteAllText(Path.Combine(Directory, $"{DateTime.Now:yyyyMMdd-HHmmss-fff}.json"), json);
+            WriteSnapshot(json);
             foreach (var old in new DirectoryInfo(Directory).EnumerateFiles("*.json")
                 .Where(file => SnapshotName.IsMatch(file.Name))
-                .OrderByDescending(file => file.Name, StringComparer.Ordinal)
+                .OrderByDescending(file => Path.GetFileNameWithoutExtension(file.Name), StringComparer.Ordinal)
                 .Skip(KeepCount))
                 old.Delete();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             _log.Error("backup failed: " + e.Message);
+        }
+    }
+
+    private void WriteSnapshot(string json)
+    {
+        var timestamp = $"{_clock.GetLocalNow():yyyyMMdd-HHmmss-fff}";
+        var sequence = 0;
+        // 古い連番が整理で消えていても、新しいスナップショットには続きの番号を使う。
+        foreach (var previous in new DirectoryInfo(Directory).EnumerateFiles($"{timestamp}-*.json"))
+        {
+            if (!SnapshotName.IsMatch(previous.Name)) continue;
+            var name = Path.GetFileNameWithoutExtension(previous.Name);
+            if (int.TryParse(name.AsSpan(timestamp.Length + 1), out var last))
+                sequence = Math.Max(sequence, last + 1);
+        }
+
+        for (; ; sequence++)
+        {
+            var name = sequence == 0 ? timestamp : $"{timestamp}-{sequence:D9}";
+            var path = Path.Combine(Directory, name + ".json");
+            FileStream stream;
+            try { stream = File.Open(path, FileMode.CreateNew, FileAccess.Write); }
+            catch (IOException) when (File.Exists(path)) { continue; }
+
+            using (stream)
+            using (var writer = new StreamWriter(stream))
+                writer.Write(json);
+            return;
         }
     }
 }
