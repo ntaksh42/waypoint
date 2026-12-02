@@ -323,10 +323,12 @@ fn load_at(path: &Path) -> LoadOutcome {
         // 別 PC から持ち込んだ共有設定は取り込むだけで、元のファイルを残す。
         let mut cfg = default_config();
         apply_shared_settings(&mut cfg, &shared_path);
-        if let Err(e) = save_at(path, &cfg, false) {
-            return LoadOutcome::Failed(format!("既定設定の書き出しに失敗: {e}"));
+        match save_at(path, &cfg, true) {
+            Ok(()) => return LoadOutcome::Created(cfg),
+            // 先に設定画面が作成した場合は、作成済みの設定を読む。
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return LoadOutcome::Failed(format!("既定設定の書き出しに失敗: {e}")),
         }
-        return LoadOutcome::Created(cfg);
     }
 
     match std::fs::read_to_string(path) {
@@ -368,11 +370,18 @@ pub fn save(cfg: &Config) -> std::io::Result<()> {
     let Some(path) = config_path() else {
         return Err(std::io::Error::other("APPDATA を解決できない"));
     };
-    save_at(&path, cfg, true)
+    save_at(&path, cfg, false)
 }
 
-fn save_at(path: &Path, cfg: &Config, overwrite_shared: bool) -> std::io::Result<()> {
+fn save_at(path: &Path, cfg: &Config, initializing: bool) -> std::io::Result<()> {
     let _write = write_lock::ConfigWriteLock::acquire(path)?;
+    if initializing {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -381,7 +390,7 @@ fn save_at(path: &Path, cfg: &Config, overwrite_shared: bool) -> std::io::Result
     write_atomic(path, &text)?;
 
     let shared_path = path.with_file_name("shared.json");
-    if (overwrite_shared
+    if (!initializing
         || std::fs::symlink_metadata(&shared_path)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
         && let Err(e) = save_shared_settings(&shared_path, &cfg.settings)

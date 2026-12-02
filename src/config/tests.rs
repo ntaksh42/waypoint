@@ -304,3 +304,27 @@ fn seeding_missing_config_preserves_the_existing_shared_settings_file() {
     );
     assert_eq!(shared, original);
 }
+
+#[test]
+fn a_stale_initialization_cannot_overwrite_another_writers_config() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let dir = std::env::temp_dir().join(format!("waypoint-config-seed-race-{id:x}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    assert!(!path.exists());
+    let defaults = Config::default();
+
+    let concurrent = r#"{"items":[],"futureOption":true}"#;
+    std::fs::write(&path, concurrent).unwrap();
+    let seeded = super::save_at(&path, &defaults, true);
+
+    let actual = std::fs::read_to_string(path).unwrap();
+    let initialized_shared = dir.join("shared.json").exists();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(actual, concurrent);
+    assert_eq!(
+        seeded.unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert!(!initialized_shared);
+}
