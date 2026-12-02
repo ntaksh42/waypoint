@@ -140,9 +140,9 @@
       下の ExeCommand (enable autostart once 引数) はトレイの手動トグルと
       同じ set_enabled() を呼んで即終了する (常駐は開始しない)。
 
-      NOT Installed: 初回インストール (このプロダクトがまだ入っていない)。
-      NOT UPGRADINGPRODUCTCODE: MajorUpgrade の置き換え中は除外する。
-      これによりアップグレードのたびに ON へ戻ることを防ぐ。
+      NOT Installed: 同じ ProductCode の修復やアンインストールを除く。
+      NOT WIX_UPGRADE_DETECTED: 新しい MSI が旧バージョンを検出したら除く。
+      これによりアップグレードで自動起動が ON へ戻ることを防ぐ。
       HKCU への書き込みだけなので昇格・Impersonate の考慮は不要。
     -->
     <CustomAction Id="EnableAutostartOnInstall"
@@ -160,9 +160,9 @@
 
     <InstallExecuteSequence>
       <Custom Action="EnableAutostartOnInstall" After="InstallFiles"
-              Condition="NOT Installed AND NOT UPGRADINGPRODUCTCODE" />
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
       <Custom Action="OpenTabSetupGuide" After="InstallFinalize"
-              Condition="NOT Installed AND NOT UPGRADINGPRODUCTCODE AND UILevel &gt;= 3" />
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND UILevel &gt;= 3" />
     </InstallExecuteSequence>
 
     <Feature Id="Main" Title="waypoint">
