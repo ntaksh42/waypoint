@@ -18,6 +18,12 @@ public sealed class HotkeyRecorder : IDisposable
     private const int VkShift = 0x10;
     private const int VkLwin = 0x5B;
     private const int VkRwin = 0x5C;
+    private const int VkLeftShift = 0xA0;
+    private const int VkRightShift = 0xA1;
+    private const int VkLeftControl = 0xA2;
+    private const int VkRightControl = 0xA3;
+    private const int VkLeftMenu = 0xA4;
+    private const int VkRightMenu = 0xA5;
     private HookProc? _callback;
     private nint _hook;
     private readonly HashSet<int> _consumedKeys = [];
@@ -47,15 +53,25 @@ public sealed class HotkeyRecorder : IDisposable
         _consumedKeys.Add(key);
         if (_finished) return 1;
         if (key == VkEscape) { Finish(null); return 1; }
-        if (key is VkControl or VkMenu or VkShift or VkLwin or VkRwin) return 1;
-        var parts = new List<string>();
-        if (Pressed(VkControl)) parts.Add("Ctrl");
-        if (Pressed(VkMenu)) parts.Add("Alt");
-        if (Pressed(VkShift)) parts.Add("Shift");
-        if (Pressed(VkLwin) || Pressed(VkRwin)) parts.Add("Win");
-        parts.Add(KeyName(key));
-        Finish(string.Join('+', parts));
+        if (BuildKeySpec(key, _consumedKeys, Pressed) is { } spec) Finish(spec);
         return 1;
+    }
+
+    internal static string? BuildKeySpec(int key, IReadOnlySet<int> consumedKeys, Func<int, bool> pressed)
+    {
+        if (key is VkControl or VkMenu or VkShift or VkLwin or VkRwin or (>= VkLeftShift and <= VkRightMenu))
+            return null;
+
+        // フックで消費した修飾キーは、フックが直接受け取った押下・解放から判定する。
+        bool Down(int modifier) => consumedKeys.Contains(modifier) || pressed(modifier);
+
+        var parts = new List<string>();
+        if (Down(VkControl) || consumedKeys.Contains(VkLeftControl) || consumedKeys.Contains(VkRightControl)) parts.Add("Ctrl");
+        if (Down(VkMenu) || consumedKeys.Contains(VkLeftMenu) || consumedKeys.Contains(VkRightMenu)) parts.Add("Alt");
+        if (Down(VkShift) || consumedKeys.Contains(VkLeftShift) || consumedKeys.Contains(VkRightShift)) parts.Add("Shift");
+        if (Down(VkLwin) || Down(VkRwin)) parts.Add("Win");
+        parts.Add(KeyName(key));
+        return string.Join('+', parts);
     }
 
     private void Finish(string? value)
