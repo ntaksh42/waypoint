@@ -15,3 +15,4 @@ mod search_azure_test;
 mod search_fuzzy_test;
 mod search_prefix_test;
 mod search_test;
+mod sections_test;

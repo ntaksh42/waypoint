@@ -119,6 +119,7 @@ pub(super) fn index() -> Index {
         search_paths: false,
         azure_recent: true,
         ranking: Ranking::default(),
+        list_sections: crate::config::ListSection::DEFAULT_ORDER.to_vec(),
         ..Default::default()
     };
     index.entries_lower = super::super::search::LowerKeys::build_for(&index.entries);

@@ -417,29 +417,6 @@ impl Index {
         )
     }
 
-    /// 絞り込みなし (空クエリ) のときに、Spotlight 風の区分見出し付き一覧を返す。
-    /// 区分ごとに使用頻度順の上位 `SECTION_LIMIT` 件だけを載せ、一覧が
-    /// 縦に伸びすぎないようにする。空の区分は含めない。
-    pub fn sections(&self) -> Vec<(&'static str, Vec<&Entry>)> {
-        const SECTION_LIMIT: usize = 6;
-        [
-            ("Folders", &self.entries, &self.entries_lower),
-            ("Open Windows", &self.windows, &self.windows_lower),
-            ("Bookmarks", &self.bookmarks, &self.bookmarks_lower),
-            ("History", &self.history, &self.history_lower),
-            ("Apps", &self.apps, &self.apps_lower),
-        ]
-        .into_iter()
-        .filter_map(|(label, source, lower)| {
-            let top = search_entries_cached(source, lower, "", self.search_paths, &self.ranking)
-                .into_iter()
-                .take(SECTION_LIMIT)
-                .collect::<Vec<_>>();
-            (!top.is_empty()).then_some((label, top))
-        })
-        .collect()
-    }
-
     /// Work Item キャッシュは Index 構築時に読み込み済み。Quick Launch の
     /// キー入力経路では SQLite に触れず、ここで即時に候補の有無を判定する。
     /// `entries_lower` 等と同じく事前計算済みの `LowerKeys` を使う

@@ -30,6 +30,7 @@ mod prefix_list;
 mod rank;
 mod scoring;
 mod search;
+mod sections;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -344,6 +345,8 @@ pub struct Index {
     pub(crate) codex_folders_lower: Vec<search::LowerKeys>,
     pub(crate) search_paths: bool,
     pub(crate) search_order: SearchOrder,
+    /// 空欄の一覧に出す区分と順序 (FR-9.1.1)
+    pub(crate) list_sections: Vec<crate::config::ListSection>,
     /// `az ` 直後に Recent 区分を出すか (FR-9.18.7)。
     pub(crate) azure_recent: bool,
     /// Web 検索 (`??`、FR-9.21) で使うエンジン。無効化時は `None`。

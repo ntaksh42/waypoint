@@ -107,6 +107,9 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 ### 表示
 
 - 9.1: ホットキー (既定 `Alt+Space`) で開く
+  - 9.1.1: 何も入力していない一覧は区分見出し付きで、区分ごとに上位 6 件を出す。区分は Recent・Folders・Open windows・Bookmarks・Browser history・Apps。Recent は Quick Launch で選んだ候補 (9.5.2 の使用履歴) を、最後に選んだのが新しい順に並べる。空の区分は出さない
+    - Settings → Quick Launch → Empty list sections で、出す区分をチェックで選び、Move up / Move down で順序を変える。既定は上に挙げた順で、すべて表示
+    - `quickLaunch.listSections` に表示する区分だけを順に保存する (`recent` / `folders` / `openWindows` / `bookmarks` / `history` / `apps`)。項目が無い設定は既定順で全区分を出す
 - 9.11: 黒基調。選択行は青、検索語に一致した部分は下線付き太字
 - 9.12: 各行はアイコン・名前・パンくず・パス。右端に色付きの種別バッジを置き、選択中も同じ種別を表示する。下端に Enter の動作、ほかに使えるキー、選択位置 (`3 / 24`)
 - 9.12.2: 表示件数は 12〜24 (既定 12)

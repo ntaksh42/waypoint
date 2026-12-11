@@ -28,7 +28,7 @@ pub(crate) use favorite::save_favorite;
 pub use item::{Item, OpenMode};
 pub(crate) use prune::save_pruned_config;
 pub use prune::{find_missing, pruned_message};
-pub use search_ranking::{SearchRanking, SearchSource};
+pub use search_ranking::{ListSection, SearchRanking, SearchSource};
 
 /// 検索画面を出すモニター (FR-9.12.1)。モニター内の位置は常に中央で、
 /// 絶対座標は持たない (解像度・モニター構成の変更で画面外へ出るため)。
@@ -74,6 +74,9 @@ pub struct QuickLaunchSettings {
     pub search_ranking: SearchRanking,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_source_order: Vec<SearchSource>,
+    /// 空欄の一覧に出す区分と順序 (FR-9.1.1)
+    #[serde(default = "search_ranking::default_list_sections")]
+    pub list_sections: Vec<ListSection>,
     /// Web 検索 (`??` プレフィックス、FR-9.21)。サジェストを取得せず
     /// ネットワークにも触れないため、既定はオン
     #[serde(default = "default_true")]
@@ -110,6 +113,7 @@ impl Default for QuickLaunchSettings {
             search_paths: false,
             search_ranking: SearchRanking::default(),
             search_source_order: Vec::new(),
+            list_sections: search_ranking::default_list_sections(),
             include_web_search: true,
             include_windows_settings: true,
             web_search_engine: crate::web_search::Engine::default(),

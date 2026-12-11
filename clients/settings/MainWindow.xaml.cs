@@ -75,6 +75,7 @@ public partial class MainWindow : Window
         VisibleResults.Text = (quick["visibleResults"]?.GetValue<int?>() ?? 12).ToString();
         SelectByTag(MonitorChoice, Text(quick, "monitor", "primary"));
         LoadSearchRanking(quick);
+        LoadListSections(quick);
         AzureEnabled.IsChecked = Bool(AzureSettings(), "enabled", true);
         LoadAzureProjects();
         _variables.Clear();
@@ -94,6 +95,7 @@ public partial class MainWindow : Window
             Changed();
         };
         SearchSourceOrder.SelectionChanged += (_, _) => UpdateSearchRankingControls();
+        ListSectionOrder.SelectionChanged += (_, _) => UpdateListSectionControls();
         foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
         {
             box.Checked += (_, _) => Changed();
@@ -356,6 +358,7 @@ public partial class MainWindow : Window
         quick["visibleResults"] = visible;
         quick["monitor"] = TagOf(MonitorChoice, "primary");
         SaveSearchRanking(quick);
+        SaveListSections(quick);
         AzureSettings()["enabled"] = AzureEnabled.IsChecked == true;
         var variables = _store.Variables;
         variables.Clear();

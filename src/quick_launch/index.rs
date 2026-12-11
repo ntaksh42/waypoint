@@ -105,6 +105,7 @@ impl Index {
             codex_folders_lower,
             search_paths: settings.search_paths,
             search_order: settings.into(),
+            list_sections: settings.list_sections.clone(),
             azure_recent: settings.include_azure_recent,
             web_search: settings
                 .include_web_search
@@ -178,6 +179,7 @@ impl Index {
         let settings = &config.settings.quick_launch;
         self.search_paths = settings.search_paths;
         self.search_order = settings.into();
+        self.list_sections = settings.list_sections.clone();
         self.azure_enabled = settings.azure_devops.enabled;
         self.azure_recent = settings.include_azure_recent;
         self.web_search = settings

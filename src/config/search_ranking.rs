@@ -39,3 +39,33 @@ impl SearchSource {
         Self::AzureDevOps,
     ];
 }
+
+/// 空欄の Quick Launch 一覧に出す区分 (FR-9.1.1)。設定の並びがそのまま表示順で、
+/// 含まれない区分は出さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListSection {
+    Recent,
+    Folders,
+    OpenWindows,
+    Bookmarks,
+    History,
+    Apps,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ListSection {
+    pub(crate) const DEFAULT_ORDER: [Self; 6] = [
+        Self::Recent,
+        Self::Folders,
+        Self::OpenWindows,
+        Self::Bookmarks,
+        Self::History,
+        Self::Apps,
+    ];
+}
+
+pub(crate) fn default_list_sections() -> Vec<ListSection> {
+    ListSection::DEFAULT_ORDER.to_vec()
+}
