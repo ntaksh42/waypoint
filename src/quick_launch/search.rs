@@ -167,6 +167,7 @@ impl Index {
         if query.starts_with(super::ALIAS_LIST_PREFIX) {
             return Vec::new();
         }
+        let ranking = &self.ranking.for_query(query);
         // `cc ` はまずフォルダ候補を `ps `/`ed ` と同じく絞り込み表示する。
         // フォルダ候補の選択 (`Action::ReplaceQuery`) で確定した `<folder> ` が
         // 先頭に来たら、セッション名の入力へ進んだとみなし、確定候補 1 件の
@@ -185,7 +186,7 @@ impl Index {
                 &self.claude_code_folders_lower,
                 rest,
                 self.search_paths,
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(BOOKMARK_PREFIX) {
@@ -194,7 +195,7 @@ impl Index {
                 &self.bookmarks_lower,
                 rest,
                 self.search_paths_for(query),
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(HISTORY_PREFIX) {
@@ -203,7 +204,7 @@ impl Index {
                 &self.history_lower,
                 rest,
                 self.search_paths_for(query),
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(WINDOW_PREFIX) {
@@ -212,7 +213,7 @@ impl Index {
                 &self.windows_lower,
                 rest,
                 self.search_paths_for(query),
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(APPS_PREFIX) {
@@ -221,7 +222,7 @@ impl Index {
                 &self.apps_lower,
                 rest,
                 self.search_paths_for(query),
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(super::WINDOWS_SETTINGS_PREFIX) {
@@ -229,7 +230,7 @@ impl Index {
                 return Vec::new();
             }
             let (settings, keys, _) = super::windows_setting_entries();
-            return search_entries_cached(settings, keys, rest, false, &self.ranking);
+            return search_entries_cached(settings, keys, rest, false, ranking);
         }
         if let Some(rest) = query.strip_prefix(TABS_PREFIX) {
             // 拡張からまだ 1 件も届いていないなら、0 件の代わりに導入案内を出す
@@ -241,7 +242,7 @@ impl Index {
                 &self.tabs_lower,
                 rest,
                 self.search_paths_for(query),
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(CODEX_PREFIX) {
@@ -250,7 +251,7 @@ impl Index {
                 &self.codex_folders_lower,
                 rest,
                 self.search_paths,
-                &self.ranking,
+                ranking,
             );
         }
         if let Some(rest) = query.strip_prefix(TERMINAL_PREFIX) {
@@ -259,7 +260,7 @@ impl Index {
                 &self.terminal_folders_lower,
                 rest,
                 self.search_paths,
-                &self.ranking,
+                ranking,
             );
         }
         if query.starts_with(super::WORKSPACE_PREFIX) {
@@ -271,7 +272,7 @@ impl Index {
                 &self.editor_folders_lower,
                 rest,
                 self.search_paths,
-                &self.ranking,
+                ranking,
             );
         }
         // `??` は索引を引かず入力から候補を組み立てるため、ここでは
@@ -298,7 +299,7 @@ impl Index {
                 &LowerKeys::build_for_names(commands),
                 command_text,
                 false,
-                &self.ranking,
+                ranking,
             )
         } else {
             Vec::new()
@@ -319,7 +320,7 @@ impl Index {
                             ),
                         rest,
                         true,
-                        &self.ranking,
+                        ranking,
                     ))
                     .collect(),
                 AzureCommand::PullRequests(filter) => {
@@ -345,7 +346,7 @@ impl Index {
                             .map(|entry| (&entry.entry, &entry.lower)),
                         rest,
                         true,
-                        &self.ranking,
+                        ranking,
                     )
                 }
                 AzureCommand::Projects => super::azure_search::search(
@@ -355,7 +356,7 @@ impl Index {
                         .map(|entry| (&entry.entry, &entry.lower)),
                     rest,
                     true,
-                    &self.ranking,
+                    ranking,
                 ),
                 // Pipeline は永続キャッシュを持たない (Live 検索専用) ので、
                 // Work Item のライブ検索と同じく同期検索では何も返さない。
@@ -412,7 +413,7 @@ impl Index {
             azure.chain(work_items),
             query,
             self.search_paths,
-            &self.ranking,
+            ranking,
             self.search_order,
         )
     }

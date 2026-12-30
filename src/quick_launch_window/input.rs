@@ -190,9 +190,13 @@ pub(super) fn queue_selected_as(action: Action) {
 }
 
 pub(super) fn queue(replacement: Option<Action>, activate_window: impl FnOnce(HWND)) {
-    // LB_GETCURSEL は SendMessageW。借用の外で読んでおく
-    let list = STATE.with(|state| state.borrow().list);
+    // LB_GETCURSEL も入力の読み取りも SendMessageW。借用の外で読んでおく
+    let (list, edit) = STATE.with(|state| {
+        let state = state.borrow();
+        (state.list, state.edit)
+    });
     let selected = current_selection(list);
+    let query = edit.map(read_text).unwrap_or_default();
 
     enum Selected {
         Refresh,
@@ -207,6 +211,13 @@ pub(super) fn queue(replacement: Option<Action>, activate_window: impl FnOnce(HW
         let mut state = state.borrow_mut();
         let mut entry = selected.and_then(|row| entry_at_row(&state, row))?;
         let use_folder_modifiers = replacement.is_none();
+        // 操作一覧で開き方を差し替えても、一覧で選んだ候補の方を覚える。
+        // 別名の入力中は検索欄が検索語ではないので覚えない
+        let pick = if state.alias_edit.is_some() {
+            None
+        } else {
+            crate::quick_launch_history::pick_key(&query, &entry)
+        };
         if let Some(action) = replacement {
             entry.action = action;
         }
@@ -243,6 +254,7 @@ pub(super) fn queue(replacement: Option<Action>, activate_window: impl FnOnce(HW
             .window_handle()
             .map(|hwnd| HWND(hwnd as *mut _));
         state.pending = Some(entry);
+        state.pending_pick = pick;
         Some(Selected::Execute(state.window, state.owner, focus_target))
     });
     match selected {

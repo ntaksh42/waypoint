@@ -52,6 +52,8 @@ pub(in crate::quick_launch_window) struct State {
     /// 変換ロジックを重複させない。
     pub(in crate::quick_launch_window) rows: Vec<RowKind>,
     pub(in crate::quick_launch_window) pending: Option<Entry>,
+    /// `pending` を選んだときの入力と候補の組。検索語ごとの学習に使う (FR-9.5.4)。
+    pub(in crate::quick_launch_window) pending_pick: Option<String>,
     /// `Ctrl+Alt+Enter` で管理者実行を要求されたときに立てる (FR-9.8.4)。
     /// `Action` の変種を増やすと履歴・バッジ・to_item の各 match に
     /// 昇格の有無が漏れ出すため、実行経路だけに効く旗として `pending`

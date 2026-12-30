@@ -340,6 +340,44 @@ fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
         pending.map(|entry| entry.action),
         Some(Action::OpenFolder(OpenMode::NewWindow))
     );
+    // `al ` の入力は検索語ではないので覚えない (FR-9.5.4)
+    assert_eq!(
+        STATE.with(|state| state.borrow_mut().pending_pick.take()),
+        None
+    );
+
+    // 開き方を差し替えても、操作の絞り込み語ではなく元の入力と候補を覚える
+    type_query("wp");
+    let row = STATE.with(|state| {
+        let state = state.borrow();
+        state
+            .results
+            .iter()
+            .position(|entry| entry.path == folder.path)
+    });
+    input::select_at(STATE.with(|state| state.borrow().list), row.unwrap());
+    action_menu::begin();
+    type_query("powershell");
+    action_menu::run();
+    let (action, pick) = STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        (
+            state.pending.take().map(|entry| entry.action),
+            state.pending_pick.take(),
+        )
+    });
+    assert_eq!(action, Some(Action::OpenInTerminal));
+    assert_eq!(pick.as_deref(), Some(":wp\tfolder|e:\\waypoint"));
+
+    // 別名の入力中に候補をダブルクリックしても、別名を検索語として覚えない
+    type_query("wp");
+    input::select_at(STATE.with(|state| state.borrow().list), row.unwrap());
+    alias_edit::begin();
+    type_query("wp2");
+    input::queue_selected();
+    let pick = STATE.with(|state| state.borrow_mut().pending_pick.take());
+    assert_eq!(pick, None);
+    alias_edit::cancel();
 
     destroy_launcher(owner);
 }

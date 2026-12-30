@@ -37,8 +37,11 @@ pub(super) fn search<'a>(
             let general = (!exact_id)
                 .then(|| score_entry(entry, fields, &terms, ranking, Fuzzy::NameOnly))
                 .flatten();
-            let (tier, fuzzy_score, usage) = general
-                .unwrap_or_else(|| (u8::MAX, 0, ranking.rank_lower(entry, fields.path_lower)));
+            // `az ` の入力は検索語ごとの学習の対象外 (FR-9.5.4)
+            let (tier, fuzzy_score, usage) = general.map_or_else(
+                || (u8::MAX, 0, ranking.rank_lower(entry, fields.path_lower)),
+                |(tier, _, fuzzy_score, usage)| (tier, fuzzy_score, usage),
+            );
             let state_rank = entry.azure.as_ref().map_or(1, |meta| meta.state_rank());
             title_quality
                 .or_else(|| general.map(|_| crate::azure_devops::TITLE_QUALITY_OTHER))

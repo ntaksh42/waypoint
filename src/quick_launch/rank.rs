@@ -10,7 +10,7 @@ use super::scoring::{match_score, match_score_cheap};
 use super::search::{Fields, LowerKeys};
 use super::{Action, Entry};
 use crate::config::{QuickLaunchSettings, SearchRanking, SearchSource};
-use crate::quick_launch_history::Ranking;
+use crate::quick_launch_history::{Ranking, UsageRank};
 
 /// スコアリングで fuzzy (tier6〜8) を評価するかどうか。
 ///
@@ -36,12 +36,12 @@ pub(super) enum Fuzzy {
 /// 静かに候補が減らないようにするため。
 const FUZZY_SKIP_THRESHOLD: usize = 64;
 
-/// 候補 1 件のスコア (検索一致の質、Fuzzy スコア、使用履歴)。
-pub(super) type Score = (u8, i64, (u64, u64));
+/// 候補 1 件のスコア (検索一致の質、今の入力で選んだ回数、Fuzzy スコア、使用履歴)。
+pub(crate) type Score = (u8, UsageRank, i64, UsageRank);
 
 /// スコア付きの一致。`rank_matches` へ渡す前の中間表現。
 type ScoredMatch<'a> = (Score, usize, &'a Entry);
-type MatchRank = ((u8, u8), u8, Reverse<i64>, (u64, u64));
+type MatchRank = ((u8, u8), u8, UsageRank, Reverse<i64>, UsageRank);
 type RankedMatch<'a> = ((MatchRank, usize), &'a Entry);
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -353,10 +353,16 @@ pub(super) fn score_entry(
         });
     }
     let (tier, fuzzy_score) = result.unwrap_or((0, 0));
-    Some((tier, fuzzy_score, ranking.rank_lower(entry, path_lower)))
+    Some((
+        tier,
+        ranking.pick_rank(entry, path_lower),
+        fuzzy_score,
+        ranking.rank_lower(entry, path_lower),
+    ))
 }
 
-/// 文字列一致の質を最優先し、同点内では使用頻度・最近使った順で並べる。
+/// 文字列一致の質を最優先し、同点内では今の入力で選んだ回数 (FR-9.5.4)、
+/// 使用頻度・最近使った順で並べる。
 fn rank_matches<'a>(
     scored: impl Iterator<Item = ScoredMatch<'a>>,
     search_order: SearchOrder,
@@ -372,10 +378,10 @@ fn sort_matches<'a>(
     search_order: SearchOrder,
 ) -> Vec<RankedMatch<'a>> {
     let mut matches: Vec<_> = scored
-        .map(|((tier, fuzzy_score, usage), order, entry)| {
+        .map(|((tier, picks, fuzzy_score, usage), order, entry)| {
             let priority = search_order.priority(tier, entry);
             (
-                ((priority, tier, Reverse(fuzzy_score), usage), order),
+                ((priority, tier, picks, Reverse(fuzzy_score), usage), order),
                 entry,
             )
         })
@@ -408,7 +414,7 @@ pub(crate) fn bench_score_cheap(
     search_paths: bool,
     terms: &[String],
     ranking: &Ranking,
-) -> Option<(u8, i64, (u64, u64))> {
+) -> Option<Score> {
     score_entry(
         entry,
         Fields::from_keys(keys, search_paths),

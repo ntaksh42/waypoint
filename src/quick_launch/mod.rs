@@ -25,6 +25,7 @@ mod calc;
 mod index;
 mod index_azure;
 mod index_history;
+mod learning;
 mod path_entry;
 mod prefix_list;
 mod rank;
@@ -52,6 +53,7 @@ pub(crate) use azure_scope::{
 pub(crate) use builtin::builtin_command_entries;
 pub use calc::calc_entry;
 pub(crate) use index_azure::{AzureBuilt, build_azure};
+pub(crate) use learning::learnable_query;
 pub use path_entry::{
     common_prefix, dir_entry, dirs_matching, normalize_path_input, parent_path, path_entry,
     same_dir, split_dir_prefix,
