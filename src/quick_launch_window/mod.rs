@@ -168,13 +168,18 @@ pub fn index_counts() -> Vec<(&'static str, usize)> {
     })
 }
 
-/// 実行対象の候補・元ウィンドウ・管理者実行の要求 (FR-9.8.4) を取り出す。
-pub fn take_pending() -> Option<(Entry, Option<HWND>, bool)> {
+/// 実行対象の候補・元ウィンドウ・管理者実行の要求 (FR-9.8.4)・学習する入力と
+/// 候補の組 (FR-9.5.4) を取り出す。
+pub fn take_pending() -> Option<(Entry, Option<HWND>, bool, Option<String>)> {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         let origin = state.origin;
         let elevated = std::mem::take(&mut state.pending_elevated);
-        state.pending.take().map(|entry| (entry, origin, elevated))
+        let pick = state.pending_pick.take();
+        state
+            .pending
+            .take()
+            .map(|entry| (entry, origin, elevated, pick))
     })
 }
 

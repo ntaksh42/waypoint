@@ -396,7 +396,7 @@ fn bench_record_async_persists() {
     };
     // 呼び出し側が待たされないことを見る (スレッド生成のみ)
     let start = Instant::now();
-    crate::quick_launch_history::record_async(&entry);
+    crate::quick_launch_history::record_async(&entry, None);
     let call = start.elapsed().as_secs_f64() * 1000.0;
     println!("record_async の呼び出し側 {call:>8.4} ms (書き込みは待たない)");
 

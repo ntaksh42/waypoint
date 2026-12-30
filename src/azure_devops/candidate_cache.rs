@@ -1,58 +1,3 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::azure_devops::{
-        CachedCandidateGroups, Candidate, Kind, try_cached_candidate_groups,
-    };
-    use crate::config::AzureDevOpsSettings;
-
-    fn candidate(kind: Kind, name: &str) -> Candidate {
-        Candidate {
-            work_item_type: None,
-            kind,
-            status: String::new(),
-            name: name.into(),
-            detail: "Azure DevOps — org/project".into(),
-            branch: None,
-            url: "https://dev.azure.com/org/project".into(),
-            organization: "org".into(),
-            project: "project".into(),
-            aliases: Vec::new(),
-            priority: 0,
-            is_mine: false,
-            is_author: false,
-            is_reviewer: false,
-            needs_my_review: false,
-            waiting_for_others: false,
-            is_draft: false,
-            ready_to_complete: false,
-            is_stale: false,
-        }
-    }
-
-    #[test]
-    fn candidate_group_result_keeps_both_groups_when_cache_is_healthy() {
-        let pull_requests = vec![candidate(Kind::PullRequest, "PR 1")];
-        let work_items = vec![candidate(Kind::WorkItem, "42: Fix")];
-        let groups =
-            finish_candidate_groups(Ok((pull_requests.clone(), work_items.clone())), vec![])
-                .unwrap();
-        assert_eq!(groups.pull_requests, pull_requests);
-        assert_eq!(groups.work_items, work_items);
-    }
-
-    #[test]
-    fn candidate_group_result_reports_shared_cache_failure() {
-        let result = finish_candidate_groups(Err("shared cache unavailable".into()), vec![]);
-        assert_eq!(result.unwrap_err(), "shared cache unavailable");
-    }
-
-    #[test]
-    fn checked_candidate_groups_are_reexported_by_azure_devops() {
-        let _: fn(&AzureDevOpsSettings) -> Result<CachedCandidateGroups, String> =
-            try_cached_candidate_groups;
-    }
-}
 use std::collections::HashMap;
 
 use crate::config::AzureDevOpsSettings;
@@ -369,4 +314,60 @@ fn read_candidate_groups(
         }
     }
     ((pull_requests, work_items), healthy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::azure_devops::{
+        CachedCandidateGroups, Candidate, Kind, try_cached_candidate_groups,
+    };
+    use crate::config::AzureDevOpsSettings;
+
+    fn candidate(kind: Kind, name: &str) -> Candidate {
+        Candidate {
+            work_item_type: None,
+            kind,
+            status: String::new(),
+            name: name.into(),
+            detail: "Azure DevOps — org/project".into(),
+            branch: None,
+            url: "https://dev.azure.com/org/project".into(),
+            organization: "org".into(),
+            project: "project".into(),
+            aliases: Vec::new(),
+            priority: 0,
+            is_mine: false,
+            is_author: false,
+            is_reviewer: false,
+            needs_my_review: false,
+            waiting_for_others: false,
+            is_draft: false,
+            ready_to_complete: false,
+            is_stale: false,
+        }
+    }
+
+    #[test]
+    fn candidate_group_result_keeps_both_groups_when_cache_is_healthy() {
+        let pull_requests = vec![candidate(Kind::PullRequest, "PR 1")];
+        let work_items = vec![candidate(Kind::WorkItem, "42: Fix")];
+        let groups =
+            finish_candidate_groups(Ok((pull_requests.clone(), work_items.clone())), vec![])
+                .unwrap();
+        assert_eq!(groups.pull_requests, pull_requests);
+        assert_eq!(groups.work_items, work_items);
+    }
+
+    #[test]
+    fn candidate_group_result_reports_shared_cache_failure() {
+        let result = finish_candidate_groups(Err("shared cache unavailable".into()), vec![]);
+        assert_eq!(result.unwrap_err(), "shared cache unavailable");
+    }
+
+    #[test]
+    fn checked_candidate_groups_are_reexported_by_azure_devops() {
+        let _: fn(&AzureDevOpsSettings) -> Result<CachedCandidateGroups, String> =
+            try_cached_candidate_groups;
+    }
 }

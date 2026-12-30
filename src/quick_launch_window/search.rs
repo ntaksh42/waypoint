@@ -167,7 +167,7 @@ pub(super) fn update_results(state: &RefCell<State>) {
                     &state.results,
                     search_term,
                     state.index.search_paths_for(&query),
-                    &state.index.ranking,
+                    &state.index.ranking.for_query(&query),
                     if crate::quick_launch::prefix_badge(&query).is_none() {
                         state.index.search_order
                     } else {

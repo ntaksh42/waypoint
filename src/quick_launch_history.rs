@@ -17,6 +17,9 @@ use crate::quick_launch::{Action, Entry};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct History {
     entries: HashMap<String, HistoryEntry>,
+    /// 検索語ごとの選択 (FR-9.5.4)。キーは `"{検索語}\t{kind}|{path}"`。
+    #[serde(default)]
+    query_picks: HashMap<String, HistoryEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,25 +70,29 @@ fn save(history: &History, path: &Path) -> std::io::Result<()> {
 const MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
 /// 履歴の件数上限。超えた分は最終選択が古いものから落とす。
 const MAX_ENTRIES: usize = 5000;
+/// 検索語と候補の組の件数上限。落とす順は `MAX_ENTRIES` と同じ。
+const MAX_QUERY_PICKS: usize = 2000;
 
 /// 古い項目と上限を超えた項目を取り除く。履歴は選ぶたびに増える一方で、
 /// 読み込み・保存は全件を対象にするため、放置すると毎回のコストが伸び続ける。
 fn prune(history: &mut History, now: u64) {
-    history
-        .entries
-        .retain(|_, record| now.saturating_sub(record.last_used) <= MAX_AGE_SECS);
-    let excess = history.entries.len().saturating_sub(MAX_ENTRIES);
+    prune_records(&mut history.entries, MAX_ENTRIES, now);
+    prune_records(&mut history.query_picks, MAX_QUERY_PICKS, now);
+}
+
+fn prune_records(records: &mut HashMap<String, HistoryEntry>, limit: usize, now: u64) {
+    records.retain(|_, record| now.saturating_sub(record.last_used) <= MAX_AGE_SECS);
+    let excess = records.len().saturating_sub(limit);
     if excess == 0 {
         return;
     }
-    let mut by_age: Vec<(u64, String)> = history
-        .entries
+    let mut by_age: Vec<(u64, String)> = records
         .iter()
         .map(|(key, record)| (record.last_used, key.clone()))
         .collect();
     by_age.sort_unstable();
     for (_, key) in by_age.into_iter().take(excess) {
-        history.entries.remove(&key);
+        records.remove(&key);
     }
 }
 
@@ -140,6 +147,13 @@ pub(crate) fn key_for(entry: &Entry) -> Option<String> {
     Some(format!("{kind}|{path}"))
 }
 
+/// `query` と入力して `entry` を選んだことを数えるキー (FR-9.5.4)。学習しない
+/// 入力と、履歴に記録しない候補では `None`。
+pub(crate) fn pick_key(query: &str, entry: &Entry) -> Option<String> {
+    let query = crate::quick_launch::learnable_query(query)?;
+    Some(format!("{query}\t{}", key_for(entry)?))
+}
+
 /// JSON 永続化用のキー (`"{kind}|{path}"`) を kind と path に戻す。
 /// パスは小文字化済みだが、URL は元の綴りを保持する。
 /// 保存側は既存フォーマットのまま (旧バージョンとの互換性)、`Ranking` の
@@ -161,35 +175,44 @@ fn split_key(key: &str) -> Option<(&str, &str)> {
 /// 実害が無い。
 ///
 /// 読み込みから置き換えまでを直列化し、並行した選択でもカウントを失わない。
-pub fn record_async(entry: &Entry) {
+///
+/// `pick` は選んだときの入力と候補の組 (`pick_key`)。使用回数とは別に数える。
+pub fn record_async(entry: &Entry, pick: Option<String>) {
     // Entry は呼び出し元スレッドが所有するので、キーだけ取り出して渡す
     let Some(key) = key_for(entry) else {
         return;
     };
-    std::thread::spawn(move || record_key(key));
+    std::thread::spawn(move || record_key(key, pick));
 }
 
 /// キー 1 件ぶんの使用回数と最終選択時刻を更新して保存する。
 /// 呼び出し元スレッドで同期に I/O する。
-fn record_key(key: String) {
+fn record_key(key: String, pick: Option<String>) {
     if let Some(path) = history_path() {
-        HISTORY_RECORDER.record(key, &path);
+        HISTORY_RECORDER.record(key, pick, &path);
     }
 }
 
+fn count_selection(records: &mut HashMap<String, HistoryEntry>, key: String, now: u64) {
+    let record = records.entry(key).or_insert(HistoryEntry {
+        count: 0,
+        last_used: 0,
+    });
+    record.count += 1;
+    record.last_used = now;
+}
+
 impl HistoryRecorder {
-    fn record(&self, key: String, path: &Path) {
+    fn record(&self, key: String, pick: Option<String>, path: &Path) {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs());
         let mut history = load_from(path);
-        let record = history.entries.entry(key).or_insert(HistoryEntry {
-            count: 0,
-            last_used: 0,
-        });
-        record.count += 1;
-        record.last_used = now;
+        if let Some(pick) = pick {
+            count_selection(&mut history.query_picks, pick, now);
+        }
+        count_selection(&mut history.entries, key, now);
         prune(&mut history, now);
         if save(&history, path).is_ok() {
             let ranking = Ranking::from_history(history);
@@ -215,7 +238,47 @@ impl HistoryRecorder {
 #[cfg(test)]
 pub fn record_blocking(entry: &Entry) {
     if let Some(key) = key_for(entry) {
-        record_key(key);
+        record_key(key, None);
+    }
+}
+
+/// kind → path → 選択の記録。
+type RecordsByKind = HashMap<&'static str, HashMap<String, HistoryEntry>>;
+
+/// (使用回数, 最終選択) の順位。小さいほど優先し、未選択は `UNUSED`。
+pub(crate) type UsageRank = (u64, u64);
+const UNUSED: UsageRank = (u64::MAX, u64::MAX);
+
+/// `"{kind}|{path}"` の記録を kind 別の表へ入れる。未知の kind は捨てる。
+fn insert_record(records: &mut RecordsByKind, key: &str, record: HistoryEntry) {
+    if let Some((kind, path)) = split_key(key)
+        && let Some(kind) = normalize_kind(kind)
+    {
+        records
+            .entry(kind)
+            .or_default()
+            .insert(path.to_string(), record);
+    }
+}
+
+fn rank_in(records: &RecordsByKind, entry: &Entry, path_lower: &str) -> UsageRank {
+    let Some(kind) = key_kind(&entry.action) else {
+        return UNUSED;
+    };
+    let Some(by_path) = records.get(kind) else {
+        return UNUSED;
+    };
+    let record = if kind == "url" {
+        by_path.get(&entry.path)
+    } else if path_lower.is_empty() {
+        // 名前だけで照合する候補 (Windows 設定) の検索キーはパスを持たない
+        by_path.get(&entry.path.to_lowercase())
+    } else {
+        by_path.get(path_lower)
+    };
+    match record {
+        Some(record) => (u64::MAX - record.count, u64::MAX - record.last_used),
+        None => UNUSED,
     }
 }
 
@@ -231,7 +294,11 @@ pub fn record_blocking(entry: &Entry) {
 /// (1万件規模の候補で実測、空クエリ/プレフィックス検索時に体感差)。
 #[derive(Debug, Clone, Default)]
 pub struct Ranking {
-    entries: Arc<HashMap<&'static str, HashMap<String, HistoryEntry>>>,
+    entries: Arc<RecordsByKind>,
+    /// 検索語ごとの選択 (FR-9.5.4)。
+    query_picks: Arc<HashMap<String, Arc<RecordsByKind>>>,
+    /// `for_query` で選んだ、今の入力での選択。
+    picks: Option<Arc<RecordsByKind>>,
 }
 
 impl Ranking {
@@ -244,20 +311,49 @@ impl Ranking {
     }
 
     fn from_history(history: History) -> Self {
-        let mut entries: HashMap<&'static str, HashMap<String, HistoryEntry>> = HashMap::new();
+        let mut entries = RecordsByKind::new();
         for (key, record) in history.entries {
-            if let Some((kind, path_lower)) = split_key(&key)
-                && let Some(kind) = normalize_kind(kind)
-            {
-                entries
-                    .entry(kind)
-                    .or_default()
-                    .insert(path_lower.to_string(), record);
+            insert_record(&mut entries, &key, record);
+        }
+        let mut query_picks: HashMap<String, RecordsByKind> = HashMap::new();
+        for (key, record) in history.query_picks {
+            if let Some((query, key)) = key.split_once('\t') {
+                let picks = query_picks.entry(query.to_string()).or_default();
+                insert_record(picks, key, record);
             }
         }
         Self {
             entries: Arc::new(entries),
+            query_picks: Arc::new(
+                query_picks
+                    .into_iter()
+                    .map(|(query, picks)| (query, Arc::new(picks)))
+                    .collect(),
+            ),
+            picks: None,
         }
+    }
+
+    /// `query` (プレフィックスを含む入力全体) での選択を `pick_rank` に反映した
+    /// 順位を返す。入力ごとに 1 回だけ呼び、候補ごとに検索語を引かせない。
+    pub(crate) fn for_query(&self, query: &str) -> Self {
+        let picks = if self.query_picks.is_empty() {
+            None
+        } else {
+            crate::quick_launch::learnable_query(query)
+                .and_then(|query| self.query_picks.get(&query).cloned())
+        };
+        Self {
+            picks,
+            ..self.clone()
+        }
+    }
+
+    /// 今の入力で選んだ回数の順位 (FR-9.5.4)。値の意味は `rank_lower` と同じ。
+    pub(crate) fn pick_rank(&self, entry: &Entry, path_lower: &str) -> UsageRank {
+        self.picks
+            .as_ref()
+            .map_or(UNUSED, |picks| rank_in(picks, entry, path_lower))
     }
 
     /// (使用回数の少ない順, 最終選択が古い順) のタプル。
@@ -270,18 +366,25 @@ impl Ranking {
     /// 薄れる (候補数百件規模でキー入力のたびに走る経路のため、実測で
     /// 体感できる差になる)。URL の場合は元の `entry.path` で参照する。
     pub fn rank_lower(&self, entry: &Entry, path_lower: &str) -> (u64, u64) {
-        let Some(kind) = key_kind(&entry.action) else {
-            return (u64::MAX, u64::MAX);
-        };
-        let path = if kind == "url" {
-            &entry.path
-        } else {
-            path_lower
-        };
-        match self.entries.get(kind).and_then(|by_path| by_path.get(path)) {
-            Some(record) => (u64::MAX - record.count, u64::MAX - record.last_used),
-            None => (u64::MAX, u64::MAX),
-        }
+        rank_in(&self.entries, entry, path_lower)
+    }
+
+    /// テスト専用。`query` と入力して entry を選んだ回数を直接与える。
+    #[cfg(test)]
+    pub fn with_pick(mut self, query: &str, entry: &Entry, count: u64) -> Self {
+        let query = crate::quick_launch::learnable_query(query).expect("learnable query");
+        let picks = Arc::make_mut(&mut self.query_picks)
+            .entry(query)
+            .or_default();
+        insert_record(
+            Arc::make_mut(picks),
+            &key_for(entry).expect("recorded entry"),
+            HistoryEntry {
+                count,
+                last_used: 1,
+            },
+        );
+        self
     }
 
     /// テスト専用。ファイル I/O を経由せず、entry を選んだ回数を直接与える。
@@ -316,6 +419,7 @@ fn normalize_kind(kind: &str) -> Option<&'static str> {
         "app" => Some("app"),
         "terminal" => Some("terminal"),
         "editor" => Some("editor"),
+        "setting" => Some("setting"),
         _ => None,
     }
 }

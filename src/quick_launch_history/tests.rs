@@ -15,11 +15,19 @@ fn concurrent_selections_each_increase_the_persisted_count() {
     let gate = std::sync::Barrier::new(COUNT);
     let key = r"folder|c:\project";
     let recorder = HistoryRecorder::default();
+    let entry = Entry {
+        name: "Project".into(),
+        path: r"c:\project".into(),
+        breadcrumb: String::new(),
+        action: Action::OpenFolder(crate::config::OpenMode::Reuse),
+        branch: None,
+        azure: None,
+    };
     std::thread::scope(|scope| {
         for _ in 0..COUNT {
             scope.spawn(|| {
                 gate.wait();
-                recorder.record(key.into(), &path);
+                recorder.record(key.into(), pick_key("proj", &entry), &path);
             });
         }
     });
@@ -29,23 +37,52 @@ fn concurrent_selections_each_increase_the_persisted_count() {
     let ranking = recorder
         .latest()
         .expect("saved history must be available to the launcher");
-    let entry = Entry {
-        name: "Project".into(),
-        path: r"c:\project".into(),
-        breadcrumb: String::new(),
-        action: Action::OpenFolder(crate::config::OpenMode::Reuse),
-        branch: None,
-        azure: None,
-    };
     assert_eq!(
         ranking.rank_lower(&entry, &entry.path).0,
         u64::MAX - COUNT as u64
     );
+    // 同じ選択を検索語との組でも数え、同じ語のときだけ反映する
+    let picked = ranking.for_query("Proj ").pick_rank(&entry, &entry.path);
+    assert_eq!(picked.0, u64::MAX - COUNT as u64);
+    assert_eq!(
+        ranking.for_query("pro").pick_rank(&entry, &entry.path),
+        UNUSED
+    );
 }
 
 #[test]
-fn terminal_and_editor_history_survives_reload() {
-    for action in [Action::OpenInTerminal, Action::OpenInEditor("code".into())] {
+fn history_without_query_picks_still_loads() {
+    let text = r#"{"entries":{"folder|c:\\project":{"count":2,"last_used":5}}}"#;
+    let history: History = serde_json::from_str(text).unwrap();
+    assert_eq!(history.entries.len(), 1);
+    assert!(history.query_picks.is_empty());
+}
+
+#[test]
+fn prune_caps_query_picks_oldest_first() {
+    let now = 2 * MAX_AGE_SECS;
+    let mut history = History {
+        query_picks: history_of(MAX_QUERY_PICKS + 1, now).entries,
+        ..History::default()
+    };
+    let oldest = history
+        .query_picks
+        .iter()
+        .min_by_key(|(_, record)| record.last_used)
+        .map(|(key, _)| key.clone())
+        .unwrap();
+    prune(&mut history, now);
+    assert_eq!(history.query_picks.len(), MAX_QUERY_PICKS);
+    assert!(!history.query_picks.contains_key(&oldest));
+}
+
+#[test]
+fn every_recorded_kind_survives_reload() {
+    for action in [
+        Action::OpenInTerminal,
+        Action::OpenInEditor("code".into()),
+        Action::OpenWindowsSetting,
+    ] {
         let entry = Entry {
             name: "Project".into(),
             path: r"E:\Project".into(),
@@ -62,6 +99,7 @@ fn terminal_and_editor_history_survives_reload() {
                     last_used: 42,
                 },
             )]),
+            ..History::default()
         };
         let text = serde_json::to_string(&history).unwrap();
         let ranking = Ranking::from_history(serde_json::from_str(&text).unwrap());
@@ -101,6 +139,7 @@ fn url_history_keeps_distinct_case_sensitive_targets() {
                 },
             ),
         ]),
+        ..History::default()
     };
     let ranking = Ranking::from_history(history);
     assert_eq!(
@@ -126,6 +165,7 @@ fn history_of(count: usize, now: u64) -> History {
                 )
             })
             .collect(),
+        ..History::default()
     }
 }
 
