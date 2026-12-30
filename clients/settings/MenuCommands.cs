@@ -51,8 +51,27 @@ public partial class MainWindow
         _selectedMenu = node;
         RebuildTree();
         var treeItem = FindTreeItem(MenuTree.Items, path);
-        if (treeItem is not null) SelectTreeItem(treeItem);
+        if (treeItem is not null)
+        {
+            SelectTreeItem(treeItem);
+            // 作り直した直後は先頭までスクロールが戻るので、配置が済んでから見える位置へ戻す。
+            Dispatcher.BeginInvoke((Action)treeItem.BringIntoView, System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+        else
+        {
+            // ツリーの絞り込みで隠れているグループは選べないので、編集中のグループとして直接保持する。
+            // 作り直したときに選ばれた Main は、開いているグループと違うので選択を外す。
+            if (MenuTree.SelectedItem is TreeViewItem other) other.IsSelected = false;
+            _selectedMenu = node;
+        }
         RefreshItems();
+    }
+
+    /// <summary>項目を変えた後に呼ぶ。ツリーは作成時の項目配列と位置を持つので、開いているグループを保って作り直す。</summary>
+    private void ItemsChanged()
+    {
+        Changed();
+        SelectMenu(_selectedMenu?.Path ?? []);
     }
 
     private static TreeViewItem? FindTreeItem(ItemCollection items, IReadOnlyList<int> path)
@@ -77,8 +96,7 @@ public partial class MainWindow
     {
         if (_selectedMenu is null || _clipboard.Count == 0 || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         foreach (var item in _clipboard) _selectedMenu.Items.Add(item.DeepClone());
-        Changed();
-        RefreshItems();
+        ItemsChanged();
     }
 
     private void MoveToMenu_Click(object sender, RoutedEventArgs e)
@@ -100,9 +118,7 @@ public partial class MainWindow
         foreach (var row in rows.OrderByDescending(row => row.Index)) _selectedMenu.Items.RemoveAt(row.Index);
         var destination = ItemsAt(target);
         if (destination is not null) foreach (var item in moving) destination.Add(item);
-        Changed();
-        RefreshItems();
-        RebuildTree();
+        ItemsChanged();
     }
 
     private bool IsInsideSelection(IReadOnlyList<int> target, IReadOnlyList<ItemRow> rows)
@@ -127,9 +143,7 @@ public partial class MainWindow
     {
         if (_selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         _selectedMenu.Items.Add(MySpecialFolders());
-        Changed();
-        RefreshItems();
-        RebuildTree();
+        ItemsChanged();
     }
 
     private static JsonObject MySpecialFolders() => JsonNode.Parse("""
@@ -142,9 +156,7 @@ public partial class MainWindow
         var dialog = new FolderImportWindow { Owner = this };
         if (dialog.ShowDialog() != true || dialog.ResultItem is null) return;
         _selectedMenu.Items.Add(dialog.ResultItem);
-        Changed();
-        RefreshItems();
-        RebuildTree();
+        ItemsChanged();
     }
 
     private void ItemsGrid_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -174,9 +186,7 @@ public partial class MainWindow
         var dialog = new FolderImportWindow(path, name => _variables.FirstOrDefault(row => row.Name == name)?.Value) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.ResultChildren is not { Count: > 0 } children) return;
         ConvertFolderToSubmenu(row.Item, children);
-        Changed();
-        RefreshItems();
-        RebuildTree();
+        ItemsChanged();
     }
 
     internal static void ConvertFolderToSubmenu(JsonObject folder, IReadOnlyList<JsonObject> children)
@@ -211,26 +221,36 @@ public partial class MainWindow
         _selectedMenu.Items.RemoveAt(source.Index);
         if (target > source.Index) target--;
         _selectedMenu.Items.Insert(target, item);
-        Changed();
-        RefreshItems();
+        ItemsChanged();
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (Keyboard.FocusedElement is TextBox or PasswordBox && e.Key != Key.Escape) return;
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F) { RootTabs.SelectedIndex = 0; ItemSearch.Focus(); e.Handled = true; }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A
-            && RootTabs.SelectedIndex == 0 && string.IsNullOrWhiteSpace(ItemSearch.Text))
-        {
-            ItemsGrid.SelectAll();
-            e.Handled = true;
-        }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.C) { Copy_Click(sender, e); e.Handled = true; }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.V) { Paste_Click(sender, e); e.Handled = true; }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.D) { Duplicate_Click(sender, e); e.Handled = true; }
-        else if (Keyboard.Modifiers == ModifierKeys.Alt && e.Key == Key.Up) { MoveSelected(-1); e.Handled = true; }
-        else if (Keyboard.Modifiers == ModifierKeys.Alt && e.Key == Key.Down) { MoveSelected(1); e.Handled = true; }
-        else if (e.Key == Key.Delete) { Remove_Click(sender, e); e.Handled = true; }
-        else if (e.Key == Key.Escape && ItemSearch.Text.Length > 0) { ItemSearch.Clear(); e.Handled = true; }
+        e.Handled = HandleShortcut(PressedKey(e.Key, e.SystemKey), Keyboard.Modifiers);
+    }
+
+    // Alt を押している間、WPF は Key に System を入れ、実際のキーを SystemKey で渡す。
+    internal static Key PressedKey(Key key, Key systemKey) => key == Key.System ? systemKey : key;
+
+    internal bool HandleShortcut(Key key, ModifierKeys modifiers)
+    {
+        var control = modifiers == ModifierKeys.Control;
+        var alt = modifiers == ModifierKeys.Alt;
+        if (control && key == Key.F) { RootTabs.SelectedIndex = 0; ItemSearch.Focus(); return true; }
+        // 以降は Favorites の項目への操作。見えていないタブの項目を変えない。
+        if (RootTabs.SelectedIndex != 0) return false;
+
+        var e = new RoutedEventArgs();
+        if (control && key == Key.A && string.IsNullOrWhiteSpace(ItemSearch.Text)) ItemsGrid.SelectAll();
+        else if (control && key == Key.C) Copy_Click(this, e);
+        else if (control && key == Key.V) Paste_Click(this, e);
+        else if (control && key == Key.D) Duplicate_Click(this, e);
+        else if (alt && key == Key.Up) MoveSelected(-1);
+        else if (alt && key == Key.Down) MoveSelected(1);
+        else if (key == Key.Delete) Remove_Click(this, e);
+        else if (key == Key.Escape && ItemSearch.Text.Length > 0) ItemSearch.Clear();
+        else return false;
+        return true;
     }
 }

@@ -9,7 +9,7 @@ namespace Waypoint.Settings;
 
 public partial class MainWindow : Window
 {
-    private readonly ConfigStore _store = new();
+    private readonly ConfigStore _store;
     private readonly ObservableCollection<ItemRow> _rows = [];
     private readonly ObservableCollection<VariableRow> _variables = [];
     private readonly ObservableCollection<AzureProjectRow> _azureProjects = [];
@@ -18,8 +18,11 @@ public partial class MainWindow : Window
     private bool _dirty;
     private bool _loading;
 
-    public MainWindow()
+    public MainWindow() : this(new ConfigStore()) { }
+
+    internal MainWindow(ConfigStore store)
     {
+        _store = store;
         InitializeComponent();
         ItemsGrid.ItemsSource = _rows;
         VariablesGrid.ItemsSource = _variables;
@@ -96,12 +99,14 @@ public partial class MainWindow : Window
         };
         SearchSourceOrder.SelectionChanged += (_, _) => UpdateSearchRankingControls();
         ListSectionOrder.SelectionChanged += (_, _) => UpdateListSectionControls();
-        foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
+        foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, EditorWorkspaces, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
         {
             box.Checked += (_, _) => Changed();
             box.Unchecked += (_, _) => Changed();
         }
         VariablesGrid.CellEditEnding += (_, _) => Changed();
+        // ボタンのほか、DataGrid 標準の Delete でも行が消える。
+        _variables.CollectionChanged += (_, _) => Changed();
     }
 
     private void RebuildTree()
@@ -176,9 +181,14 @@ public partial class MainWindow : Window
         var kind = ((AddKind.SelectedItem as ComboBoxItem)?.Content as string) ?? "Folder";
         var editor = new ItemEditorWindow(kind, null) { Owner = this };
         if (editor.ShowDialog() != true || editor.Result is null) return;
-        _selectedMenu.Items.Add(editor.Result);
-        Changed();
-        RefreshItems();
+        AddItem(editor.Result);
+    }
+
+    internal void AddItem(JsonObject item)
+    {
+        if (_selectedMenu is null) return;
+        _selectedMenu.Items.Add(item);
+        ItemsChanged();
     }
 
     private void Edit_Click(object sender, RoutedEventArgs e) => EditSelected();
@@ -196,9 +206,14 @@ public partial class MainWindow : Window
         }
         var editor = new ItemEditorWindow(row.Type, row.Item) { Owner = this };
         if (editor.ShowDialog() != true || editor.Result is null || _selectedMenu is null) return;
-        _selectedMenu.Items[row.Index] = editor.Result;
-        Changed();
-        RefreshItems();
+        ReplaceItem(row.Index, editor.Result);
+    }
+
+    internal void ReplaceItem(int index, JsonObject item)
+    {
+        if (_selectedMenu is null) return;
+        _selectedMenu.Items[index] = item;
+        ItemsChanged();
     }
 
     private void EditBatch()
@@ -224,8 +239,7 @@ public partial class MainWindow : Window
         var rows = SelectedRows();
         if (rows.Count == 0 || _selectedMenu is null || MessageBox.Show(this, $"Remove {rows.Count} selected item(s)?", "Waypoint", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         foreach (var row in rows.OrderByDescending(row => row.Index)) _selectedMenu.Items.RemoveAt(row.Index);
-        Changed();
-        RefreshItems();
+        ItemsChanged();
     }
 
     private void Duplicate_Click(object sender, RoutedEventArgs e)
@@ -233,7 +247,7 @@ public partial class MainWindow : Window
         if (_selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         var rows = SelectedRows();
         foreach (var row in rows.OrderByDescending(row => row.Index)) _selectedMenu.Items.Insert(row.Index + 1, row.Item.DeepClone());
-        if (rows.Count > 0) { Changed(); RefreshItems(); }
+        if (rows.Count > 0) ItemsChanged();
     }
 
     private void Up_Click(object sender, RoutedEventArgs e) => MoveSelected(-1);
@@ -245,17 +259,20 @@ public partial class MainWindow : Window
         if (rows.Count == 0 || (delta < 0 && rows[0].Index == 0) || (delta > 0 && rows[^1].Index == _selectedMenu.Items.Count - 1)) return;
         foreach (var row in delta < 0 ? rows : rows.AsEnumerable().Reverse())
         {
-            var other = row.Index + delta;
-            (_selectedMenu.Items[row.Index], _selectedMenu.Items[other]) = (_selectedMenu.Items[other], _selectedMenu.Items[row.Index]);
+            // JsonArray は親を持つ要素を代入できないので、外してから入れ直す。
+            _selectedMenu.Items.RemoveAt(row.Index);
+            _selectedMenu.Items.Insert(row.Index + delta, row.Item);
         }
-        Changed();
-        RefreshItems();
+        ItemsChanged();
+        // 続けて動かせるように、動かした項目を選び直す。
+        var moved = rows.Select(row => row.Index + delta).ToHashSet();
+        foreach (var row in _rows.Where(row => moved.Contains(row.Index))) ItemsGrid.SelectedItems.Add(row);
     }
 
-    private void AddVariable_Click(object sender, RoutedEventArgs e) { _variables.Add(new VariableRow("", "")); Changed(); }
+    private void AddVariable_Click(object sender, RoutedEventArgs e) => _variables.Add(new VariableRow("", ""));
     private void RemoveVariable_Click(object sender, RoutedEventArgs e)
     {
-        if (VariablesGrid.SelectedItem is VariableRow row) { _variables.Remove(row); Changed(); }
+        if (VariablesGrid.SelectedItem is VariableRow row) _variables.Remove(row);
     }
 
     private JsonObject AzureSettings()
