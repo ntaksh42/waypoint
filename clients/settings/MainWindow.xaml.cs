@@ -60,6 +60,7 @@ public partial class MainWindow : Window
         _loading = true;
         var settings = _store.Settings;
         var quick = Object(settings, "quickLaunch");
+        PruneMissingItems.IsChecked = Bool(settings, "pruneMissingItems", true);
         QuickLaunchHotkey.Text = Text(quick, "hotkey", "Alt+Space");
         RecentFolders.IsChecked = Bool(quick, "includeRecentFolders", true);
         FrequentFolders.IsChecked = Bool(quick, "includeFrequentFolders", true);
@@ -99,7 +100,7 @@ public partial class MainWindow : Window
         };
         SearchSourceOrder.SelectionChanged += (_, _) => UpdateSearchRankingControls();
         ListSectionOrder.SelectionChanged += (_, _) => UpdateListSectionControls();
-        foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, EditorWorkspaces, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
+        foreach (var box in new[] { PruneMissingItems, RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, EditorWorkspaces, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
         {
             box.Checked += (_, _) => Changed();
             box.Unchecked += (_, _) => Changed();
@@ -341,7 +342,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ApplyControls()
+    internal void ApplyControls()
     {
         var settings = _store.Settings;
         var quick = Object(settings, "quickLaunch");
@@ -357,6 +358,7 @@ public partial class MainWindow : Window
         if (!int.TryParse(VisibleResults.Text, out var visible) || visible is < 12 or > 24) throw new InvalidDataException("Visible results must be between 12 and 24.");
         settings.Remove("trigger");
         settings.Remove("menu");
+        settings["pruneMissingItems"] = PruneMissingItems.IsChecked == true;
         quick["hotkey"] = QuickLaunchHotkey.Text.Trim();
         quick["includeRecentFolders"] = RecentFolders.IsChecked == true;
         quick["includeFrequentFolders"] = FrequentFolders.IsChecked == true;

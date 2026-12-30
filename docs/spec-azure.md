@@ -127,7 +127,9 @@ PR の候補では `Ctrl+C` で URL、`Ctrl+Shift+C` でソースブランチ名
 ### 監視するプロジェクト
 
 - 設定画面でプロジェクトを選ぶ
-- プロジェクトごとに別名・優先度・同期する対象 (PR / Pipeline / Work Item)・Area Path を設定する
+- プロジェクトごとに別名・優先度・同期する対象 (PR / Pipeline / Work Item)・リポジトリ・Area Path・Iteration Path を設定する
+- リポジトリを設定すると、完了・破棄した PR の同期をそのリポジトリに絞る。空ならすべてのリポジトリを対象にする。Active な PR は絞らない
+- Area Path と Iteration Path を設定すると、同期する Work Item をその配下に絞る。空なら絞らない
 - Area Path はツリーから選ぶ。「Suggest from my assigned work items」で自分の担当分から候補を出せる
 
 ### 9.18.2.1 `az optimize`

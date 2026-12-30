@@ -87,13 +87,29 @@ public class MainWindowTests
     [Theory]
     [InlineData("EditorWorkspaces")]
     [InlineData("Apps")]
-    public Task Changing_a_search_source_marks_the_settings_as_unsaved(string name) => WithWindow((window, _) =>
+    [InlineData("PruneMissingItems")]
+    public Task Changing_a_check_box_marks_the_settings_as_unsaved(string name) => WithWindow((window, _) =>
     {
         var box = Find<CheckBox>(window, name);
         box.IsChecked = box.IsChecked != true;
 
         Assert.Equal("Unsaved changes", Find<TextBlock>(window, "StatusText").Text);
     });
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public Task Automatic_removal_shows_the_saved_choice_and_saves_a_change(bool? saved, bool shown) => WithWindow((window, store) =>
+    {
+        var box = Find<CheckBox>(window, "PruneMissingItems");
+        Assert.Equal(shown, box.IsChecked);
+
+        box.IsChecked = !shown;
+        window.ApplyControls();
+
+        Assert.Equal(!shown, store.Settings["pruneMissingItems"]!.GetValue<bool>());
+    }, saved is null ? "{}" : $$"""{ "pruneMissingItems": {{(saved.Value ? "true" : "false")}} }""");
 
     [Fact]
     public Task Item_shortcuts_do_nothing_on_other_tabs() => WithWindow((window, store) =>
@@ -155,13 +171,14 @@ public class MainWindowTests
         root.Items.OfType<TreeViewItem>().Single(item => Equals(item.Header, name)).IsSelected = true;
     }
 
-    private static async Task WithWindow(Action<MainWindow, ConfigStore> test)
+    private static async Task WithWindow(Action<MainWindow, ConfigStore> test, string settings = "{}")
     {
         var root = Directory.CreateTempSubdirectory("waypoint-settings-");
         try
         {
             var path = Path.Combine(root.FullName, "config.json");
             File.WriteAllText(path, Config);
+            File.WriteAllText(Path.Combine(root.FullName, "shared.json"), settings);
             var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
             {

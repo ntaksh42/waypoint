@@ -48,24 +48,76 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 
 ## 6. 管理画面
 
-### 項目の編集
+トレイのメニューか Quick Launch の `Settings` (9.20) から開く。タブは Favorites・Quick Launch・Variables・Azure DevOps の 4 つ。この章には画面での操作を書き、値の意味と既定値は各項から参照する章に書く。
 
-- 左に候補グループのツリー、右に項目の一覧
-- 項目の追加・編集・削除・複製・コピー＆ペースト
-- 並べ替え: 上下ボタン、ドラッグ
+### 共通
+
+- Save で全タブの変更をまとめて保存し、常駐部へ反映する。Save & Close は保存できたときだけ閉じる
+- 変更があると上端に `Unsaved changes` を出す。未保存で閉じると、保存する・しない・戻るを選べる
+- 画面を開いた後に `config.json` か `shared.json` が外部で変更されていたら、上書きするかを保存前に確認する
+- ホットキーとエディターのコマンドが空、表示件数が範囲外、変数名が空か重複のときは、理由を出して保存しない
+- 設定ファイルを読めないときは、エラーを出して閉じる。ファイルは変更しない
+- 画面に無い設定項目は、保存しても元の値を保つ。廃止した `trigger` と `menu` は取り除く
+- PAT は設定ファイルに書かず、資格情報マネージャーへ保存する。入力したまま Save したときも保存する
+
+### Favorites タブ
+
+- 左に候補グループのツリー、右に選んだグループの項目の一覧
+- 項目の追加・編集・削除・複製・コピー＆ペースト。編集できるのは型 (3 章) ごとの項目で、`icon` は設定ファイルで指定する
+- Special folders: デスクトップやごみ箱などをまとめたグループを追加する
+- 並べ替え: 上下ボタン、ドラッグ (1 件ずつ)
 - パス指定: ダイアログ、エクスプローラーからのドロップ
-- 複数選択: `Ctrl+クリック` / `Shift+クリック` / `Shift+矢印` / `Ctrl+A`。削除・移動・複製はまとめて適用する
+- 複数選択: `Ctrl+クリック` / `Shift+クリック` / `Shift+矢印` / `Ctrl+A`。削除・移動・複製と上下ボタンはまとめて適用する
 - 複数選択で Edit: 開き方とブランチ表示をまとめて変える
 - Move...: 選んだ項目を別グループの末尾へ移す
-- 検索 (`Ctrl+F`): 全グループから名前・パスで探す。結果を選ぶとその項目へ移る
+- 検索 (`Ctrl+F`): 全グループから名前・パスで探す。結果を選んで Edit を押すかダブルクリックすると、その項目へ移る。検索中は項目を変更できない
 - ツリーと Move... の移動先は名前で絞り込める
-- 保存すると常駐部へ反映する。未保存で閉じると確認する
+- フォルダの一括取り込み (Import...): 起点と深さ (0〜10) を指定し、サブフォルダをグループとして登録する。取り込み前に名前の変更と除外ができる。取り込み後は元フォルダと同期しない
+- 登録済みフォルダの右クリックメニューの Import subfolders... は、そのフォルダをグループに変え、元のフォルダとサブフォルダを中に入れる
+- Automatically remove folders and files that no longer exist: 存在しないパスの自動削除 (7.8) を切り替える
 
-### その他の設定
+| キー | 動作 |
+|---|---|
+| `Ctrl+F` | 検索欄へ移る。他のタブからも使える |
+| `Esc` | 検索をやめる |
+| `Ctrl+A` | すべて選ぶ |
+| `Ctrl+C` / `Ctrl+V` | コピー / 開いているグループの末尾へペースト |
+| `Ctrl+D` | 複製 |
+| `Alt+Up` / `Alt+Down` | 上へ / 下へ動かす |
+| `Delete` | 削除 (確認あり) |
 
-- ユーザー変数の編集
-- 6.8 / 6.8.1: ホットキー: 文字で入力するか、実際に押して記録する (`Win+W` など予約済みのキーも可)
-- フォルダの一括取り込み: 起点と深さ (0〜10) を指定し、サブフォルダをグループとして登録する。取り込み前に名前の変更と除外ができる。取り込み後は元フォルダと同期しない
+`Ctrl+F` 以外は Favorites タブだけで働く。テキスト欄に入力しているときは、`Esc` だけが働く。
+
+### Quick Launch タブ
+
+| 画面の項目 | 設定 (`settings.quickLaunch`) |
+|---|---|
+| Quick Launch hotkey | `hotkey` (6.8) |
+| Search sources | `include...` の各項目と `searchPaths` |
+| Web search engine | `webSearchEngine` |
+| Editor command | `editorCommand` |
+| Visible results | `visibleResults` |
+| Show on monitor | `monitor` |
+| Empty list sections | `listSections` (9.1.1) |
+| Default search ranking | `searchRanking` と `searchSourceOrder` (9.5.3) |
+
+- 値の意味と既定値は「設定ファイルの形式」の表にある
+- 6.8 / 6.8.1: ホットキー: 文字で入力するか、Record を押してから実際に押して記録する (`Win+W` など予約済みのキーも可)。記録できるのは A〜Z・0〜9・F1〜F24・Space と修飾キーの組み合わせで、`Esc` で取り消す
+
+### Variables タブ
+
+- ユーザー変数 (5.2) の追加・編集・削除。名前と値はセルで直接編集する
+- パスには `{NAME}` の形で書く
+
+### Azure DevOps タブ
+
+- Enable Azure DevOps search で `az ` 検索の有効・無効を切り替える
+- Connection: 組織と PAT を入力し、プロジェクトの一覧を取得して監視するものを選ぶ。PAT の保存と削除は、画面の Save を待たずに反映する
+- Watched projects: 組織ごとのツリーで、追加・削除・絞り込みができる。組織には PAT の有無、プロジェクトには優先度と同期する対象を示す。同じ組織の中ではドラッグで優先度を変えられる
+- Project details: 組織、プロジェクト、別名、優先度、同期する対象 (PR / Pipeline / Work Item)、リポジトリ、Area Path、Iteration Path を編集する。リポジトリと Area Path は一覧から選ぶ
+- Suggest priorities from recent activity: 自分の直近 90 日の Work Item が多い順に優先度を振り直す
+- Import / Export: 監視するプロジェクトの一覧を JSON で読み書きする。Import は今の一覧を置き換え、形式が合わないファイルは取り込まない
+- 認証と各項目の意味は [spec-azure.md](spec-azure.md) にある
 
 ### Edge お気に入りの編集 (6.16〜6.20)
 
@@ -88,7 +140,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 - 7.6: 別名: `%APPDATA%\waypoint\aliases.json` (9.30)
 - 7.7: `shared.json`: 保存時に `settings` を `%APPDATA%\waypoint\shared.json` へも書く。起動時にあれば `config.json` の `settings` を上書きする。`items` と `variables` は含めない
 - 7.8: 存在しないパスの自動削除: 起動時と 10 分ごとに `folder` / `file` を確かめ、ドライブや共有のルートはあるのに対象が無い項目を削除する。ルートが見えない項目は残す
-  - `settings.pruneMissingItems` (既定 `true`) を `false` にすると削除しない
+  - 管理画面の Favorites タブで切り替える。`settings.pruneMissingItems` (既定 `true`) に保存し、`false` のときは削除しない
   - 削除する前の `config.json` を `config.pruned.bak` として同じフォルダに 1 世代残す。退避できないときは削除しない
   - 削除した項目の名前とパスをログに書く
   - 削除した件数と先頭の項目名をトレイ通知で知らせる
@@ -98,7 +150,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 - 8.1: 起動するとトレイに常駐する
 - 8.2: トレイの左クリックで Quick Launch を開く。右クリックのメニューは、設定を開く / 設定を再読み込み / Azure DevOps の更新 / 自動実行の切り替え / ログを開く / Help / 終了。バージョンを表示し、設定の読み込み失敗・ホットキーの登録失敗・Azure DevOps の更新状況があれば先頭に警告を出す
 - 8.3: 二重起動しない。2 つ目は既存プロセスに Quick Launch を開かせて終わる
-- 8.4: Windows 起動時の自動実行を切り替えられる
+- 8.4: Windows 起動時の自動実行を、トレイのメニューで切り替えられる。状態はレジストリに持ち、設定ファイルには書かない
 
 ---
 
@@ -177,7 +229,7 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 | `f ` | Everything の検索結果 | 開く | `includeEverything` | 9.16 |
 | `??` | Web 検索 | 検索結果を開く | `includeWebSearch` | 9.21 |
 | `al ` | 付けた別名の一覧 | 実行 | — | 9.30.1 |
-| `az ` | Azure DevOps | Web ページを開く | `azureDevOps.enabled` | 9.18 |
+| `az ` | Azure DevOps | Web ページを開く | `azureDevops.enabled` | 9.18 |
 
 閲覧履歴と Everything は、プレフィックスを付けたときだけ検索する。
 
@@ -275,14 +327,13 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
       "includeWebSearch": true,
       "includeWindowsSettings": true,
       "webSearchEngine": "google",
-      "azureDevOps": { "enabled": true, "projects": [] },
+      "azureDevops": { "enabled": true, "projects": [] },
       "includeAzureRecent": true,
       "searchPaths": false,
       "editorCommand": "code",
       "visibleResults": 12,
       "monitor": "primary"
     },
-    "startWithWindows": false,
     "pruneMissingItems": true
   },
   "items": [
@@ -327,14 +378,17 @@ Azure DevOps 検索 (`az `) は [spec-azure.md](spec-azure.md) にある。
 | `includeWebSearch` | `true` | `??` (9.21) |
 | `includeWindowsSettings` | `true` | `ws ` (9.29) |
 | `webSearchEngine` | `google` | `google` / `bing` / `duckDuckGo` / `brave` |
-| `azureDevOps` | — | `az ` の設定 ([spec-azure.md](spec-azure.md)) |
+| `azureDevops` | — | `az ` の設定 ([spec-azure.md](spec-azure.md)) |
 | `includeAzureRecent` | `true` | `az ` の直後に最近開いた Azure 項目を出す (9.18.7) |
 | `searchPaths` | `false` | パスも検索対象にする (9.4) |
 | `editorCommand` | `code` | `ed ` で使うエディター (9.15.3) |
 | `visibleResults` | `12` | 表示件数 12〜24 (9.12.2) |
 | `monitor` | `primary` | `primary` / `cursor` (9.12.1) |
+| `listSections` | 全区分 | 何も入力していない一覧に出す区分と順序 (9.1.1) |
+| `searchRanking` | `openTargetsFirst` | 通常検索の並び順 (9.5.3) |
+| `searchSourceOrder` | 初期順 | `searchRanking` が `custom` のときの種類の順 (9.5.3) |
 
-`settings` 直下の `startWithWindows` (既定 `false`) は自動実行 (8.4)、`pruneMissingItems` (既定 `true`) は存在しないパスの自動削除 (7.8) を切り替える。
+`settings` 直下の `pruneMissingItems` (既定 `true`) は、存在しないパスの自動削除 (7.8) を切り替える。
 
 ---
 
