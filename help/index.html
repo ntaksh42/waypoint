@@ -211,7 +211,7 @@ const DATA = [
   {
     group: "設定の永続化 (FR-7)",
     items: [
-      { title: "存在しない項目の自動削除", prefix: "", keys: "", desc: "対象が無くなった folder / file の項目を、起動時と 10 分ごとに削除してトレイ通知で知らせる。削除前の設定は config.pruned.bak に残る。config.json の settings.pruneMissingItems を false にすると無効になる (shared.json があるときは shared.json 側を直す)。" },
+      { title: "存在しない項目の自動削除", prefix: "", keys: "", desc: "対象が無くなった folder / file の項目を、起動時と 10 分ごとに削除してトレイ通知で知らせる。削除前の設定は config.pruned.bak に残る。設定画面の Favorites タブの Automatically remove folders and files that no longer exist を外すと無効になる。" },
       { title: "config.json", prefix: "", keys: "", desc: "%APPDATA%\\waypoint\\config.json に保存する。手編集を想定し、インデント2桁・日本語非エスケープ・項目順を保持する。" },
       { title: "shared.json (マシン間持ち出し)", prefix: "", keys: "", desc: "環境非依存な設定 (Quick Launch のフラグ・Azure DevOps プロジェクト一覧等) を %APPDATA%\\waypoint\\shared.json へ複製書き出しする。Git やクラウド同期フォルダ経由で複数マシンへ持ち出せる。" },
     ],
