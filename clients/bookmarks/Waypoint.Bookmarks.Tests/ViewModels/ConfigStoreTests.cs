@@ -83,4 +83,34 @@ public class ConfigStoreTests
             root.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void Tray_is_not_notified_when_shared_settings_write_fails()
+    {
+        var root = Directory.CreateTempSubdirectory("waypoint-settings-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "config.json");
+            var shared = Path.Combine(root.FullName, "shared.json");
+            File.WriteAllText(path, "{}");
+            File.WriteAllText(shared, """{"quickLaunch":{"visibleResults":12}}""");
+            var notifications = 0;
+            var store = new ConfigStore(path, notifyTray: true, notifyReload: () => notifications++);
+            store.Load();
+
+            using (File.Open(shared, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                store.Settings["quickLaunch"]!["visibleResults"] = 20;
+                Assert.False(store.Save(store.ReadDiskVersion()));
+                Assert.Equal(0, notifications);
+            }
+
+            Assert.True(store.Save(store.ReadDiskVersion()));
+            Assert.Equal(1, notifications);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
 }

@@ -116,8 +116,12 @@ public sealed class FolderImportNode(string name, string path) : INotifyProperty
         if (remaining == 0) return node;
         foreach (var child in Directory.EnumerateDirectories(path).OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
         {
-            if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
-            try { node.Children.Add(ScanNode(child, remaining - 1)); } catch (UnauthorizedAccessException) { }
+            try
+            {
+                if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                node.Children.Add(ScanNode(child, remaining - 1));
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException or DirectoryNotFoundException) { }
         }
         return node;
     }

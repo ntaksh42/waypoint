@@ -18,12 +18,25 @@ public sealed class AzureProjectPickerWindow : Window
         Content = root;
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom);
-        var add = new Button { Content = "Add selected", IsDefault = true, Width = 110, Margin = new Thickness(0, 0, 8, 0) };
-        add.Click += (_, _) => DialogResult = true;
-        footer.Children.Add(add); footer.Children.Add(new Button { Content = "Cancel", IsCancel = true, Width = 88 }); root.Children.Add(footer);
         var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, ItemsSource = _projects };
-        grid.Columns.Add(new DataGridCheckBoxColumn { Header = "", Binding = new System.Windows.Data.Binding(nameof(AzureAvailableProject.Selected)), Width = 42 });
+        grid.Columns.Add(new DataGridCheckBoxColumn
+        {
+            Header = "",
+            Binding = new System.Windows.Data.Binding(nameof(AzureAvailableProject.Selected))
+            {
+                UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged,
+            },
+            Width = 42,
+        });
         grid.Columns.Add(new DataGridTextColumn { Header = "Project", Binding = new System.Windows.Data.Binding(nameof(AzureAvailableProject.Name)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        var add = new Button { Content = "Add selected", IsDefault = true, Width = 110, Margin = new Thickness(0, 0, 8, 0) };
+        add.Click += (_, _) =>
+        {
+            grid.CommitEdit(DataGridEditingUnit.Cell, true);
+            grid.CommitEdit(DataGridEditingUnit.Row, true);
+            DialogResult = true;
+        };
+        footer.Children.Add(add); footer.Children.Add(new Button { Content = "Cancel", IsCancel = true, Width = 88 }); root.Children.Add(footer);
         root.Children.Add(grid);
     }
 }

@@ -15,6 +15,12 @@ public partial class App : Application
             BookmarkEditorStartup.Run(this);
             return;
         }
-        new MainWindow().Show();
+        var window = new MainWindow();
+        if (!window.LoadedSuccessfully)
+        {
+            Shutdown(1);
+            return;
+        }
+        window.Show();
     }
 }

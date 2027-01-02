@@ -25,28 +25,48 @@ public partial class MainWindow
     ];
 
     private readonly ObservableCollection<SearchSource> _searchSources = [];
+    // 将来のバージョンが追加した未知の検索ソースキーをラウンドトリップで保持する。
+    private readonly List<string> _unknownSearchSources = [];
 
-    private void LoadSearchRanking(JsonObject quick)
+    internal static (List<string> KnownOrder, List<string> UnknownEntries) ResolveSearchSourceOrder(JsonArray? savedOrder)
     {
-        SelectByTag(SearchRankingChoice, Text(quick, "searchRanking", DefaultSearchRanking));
-        SearchSourceOrder.ItemsSource = _searchSources;
-        _searchSources.Clear();
-        if (quick["searchSourceOrder"] is JsonArray savedOrder)
+        var defaultKeys = DefaultSearchSources.Select(source => source.Key).ToArray();
+        var known = new List<string>();
+        var unknown = new List<string>();
+        if (savedOrder is not null)
         {
             foreach (var node in savedOrder)
             {
-                if (node is JsonValue value && value.TryGetValue<string>(out var key)
-                    && DefaultSearchSources.FirstOrDefault(source => source.Key == key) is { } match
-                    && !_searchSources.Contains(match))
+                if (node is not JsonValue value || !value.TryGetValue<string>(out var key)) continue;
+                if (defaultKeys.Contains(key))
                 {
-                    _searchSources.Add(match);
+                    if (!known.Contains(key)) known.Add(key);
+                }
+                else if (!unknown.Contains(key))
+                {
+                    unknown.Add(key);
                 }
             }
         }
-        foreach (var source in DefaultSearchSources)
+        foreach (var key in defaultKeys)
         {
-            if (!_searchSources.Contains(source)) _searchSources.Add(source);
+            if (!known.Contains(key)) known.Add(key);
         }
+        return (known, unknown);
+    }
+
+    private void LoadSearchRanking(JsonObject quick)
+    {
+        SelectByTagPreservingUnknown(SearchRankingChoice, Text(quick, "searchRanking", DefaultSearchRanking));
+        SearchSourceOrder.ItemsSource = _searchSources;
+        _searchSources.Clear();
+        _unknownSearchSources.Clear();
+        var (knownOrder, unknownEntries) = ResolveSearchSourceOrder(quick["searchSourceOrder"] as JsonArray);
+        foreach (var key in knownOrder)
+        {
+            _searchSources.Add(DefaultSearchSources.First(source => source.Key == key));
+        }
+        _unknownSearchSources.AddRange(unknownEntries);
         SearchSourceOrder.SelectedIndex = 0;
         UpdateSearchRankingControls();
     }
@@ -56,6 +76,7 @@ public partial class MainWindow
         quick["searchRanking"] = TagOf(SearchRankingChoice, DefaultSearchRanking);
         var order = new JsonArray();
         foreach (var source in _searchSources) order.Add((JsonNode?)source.Key);
+        foreach (var key in _unknownSearchSources) order.Add((JsonNode?)key);
         quick["searchSourceOrder"] = order;
     }
 

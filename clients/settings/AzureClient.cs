@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -24,13 +25,13 @@ public static class AzureClient
         do
         {
             var url = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/_apis/projects?api-version=7.1";
-            if (continuation is not null) url += $"&continuationToken={Uri.EscapeDataString(continuation)}";
+            if (!string.IsNullOrEmpty(continuation)) url += $"&continuationToken={Uri.EscapeDataString(continuation)}";
             using var response = await client.GetAsync(url);
             response.EnsureSuccessStatusCode();
             var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsObject();
             projects.AddRange((body["value"] as JsonArray ?? []).OfType<JsonObject>().Select(project => project["name"]?.GetValue<string>() ?? "").Where(name => name.Length > 0));
             continuation = response.Headers.TryGetValues("x-ms-continuationtoken", out var values) ? values.FirstOrDefault() : null;
-        } while (continuation is not null);
+        } while (!string.IsNullOrEmpty(continuation));
         return projects.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -65,7 +66,7 @@ public static class AzureClient
         var cutoff = DateTime.UtcNow.AddDays(-90);
         return entries.OfType<JsonObject>().Count(item =>
             string.Equals(item["teamProject"]?.GetValue<string>(), project, StringComparison.OrdinalIgnoreCase)
-            && DateTime.TryParse(item["activityDate"]?.GetValue<string>(), out var date)
+            && DateTime.TryParse(item["activityDate"]?.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var date)
             && date.ToUniversalTime() >= cutoff);
     }
 
@@ -114,7 +115,7 @@ public static class AzureCredential
 
     public static async Task<string> ResolveAsync(string organization, string typedPat)
     {
-        if (typedPat.Length > 0) return typedPat;
+        if (!string.IsNullOrWhiteSpace(typedPat)) return typedPat.Trim();
         try { return CredentialStore.Load(organization); }
         catch (InvalidOperationException patError)
         {

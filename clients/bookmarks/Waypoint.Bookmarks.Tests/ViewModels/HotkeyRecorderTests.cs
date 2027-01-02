@@ -30,4 +30,18 @@ public class HotkeyRecorderTests
 
         Assert.Equal(expected, HotkeyRecorder.BuildKeySpec(key, consumed, _ => false));
     }
+
+    [Theory]
+    [InlineData('A', null)]
+    [InlineData('0', null)]
+    [InlineData(0x20, null)]
+    [InlineData(0x70, "F1")]
+    [InlineData(0x7B, "F12")]
+    [InlineData(0x87, "F24")]
+    public void Modifierless_keys_only_allow_function_keys(int key, string? expected)
+    {
+        var consumed = new HashSet<int>();
+
+        Assert.Equal(expected, HotkeyRecorder.BuildKeySpec(key, consumed, _ => false));
+    }
 }

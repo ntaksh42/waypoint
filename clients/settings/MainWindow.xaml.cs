@@ -13,10 +13,13 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ItemRow> _rows = [];
     private readonly ObservableCollection<VariableRow> _variables = [];
     private readonly ObservableCollection<AzureProjectRow> _azureProjects = [];
+    private readonly Dictionary<ComboBox, ComboBoxItem> _unknownComboItems = [];
     private MenuNode? _selectedMenu;
     private AzureProjectRow? _selectedAzureProject;
     private bool _dirty;
     private bool _loading;
+    private bool _rebuildingMenuTree;
+    public bool LoadedSuccessfully { get; }
 
     public MainWindow()
     {
@@ -27,14 +30,16 @@ public partial class MainWindow : Window
         {
             _store.Load();
             LoadControls();
-            RebuildTree();
+            RebuildTree(focus: true);
             if (Environment.GetCommandLineArgs().Contains("--azure-suggest")) RootTabs.SelectedIndex = 3;
             TrackPersistentControls();
+            LoadedSuccessfully = true;
         }
         catch (Exception error)
         {
-            MessageBox.Show(this, $"Could not read the configuration. It was not changed.\n\n{error.Message}", "Waypoint", MessageBoxButton.OK, MessageBoxImage.Error);
-            Close();
+            // 表示前に Close() すると App.OnStartup の Show() で InvalidOperationException になる。
+            MessageBox.Show($"Could not read the configuration. It was not changed.\n\n{error.Message}", "Waypoint", MessageBoxButton.OK, MessageBoxImage.Error);
+            LoadedSuccessfully = false;
         }
     }
 
@@ -46,9 +51,27 @@ public partial class MainWindow : Window
         => source[name]?.GetValue<bool?>() ?? fallback;
     private static string Text(JsonObject source, string name, string fallback = "")
         => source[name]?.GetValue<string>() ?? fallback;
-    private static void SelectByTag(ComboBox box, string tag)
-        => box.SelectedIndex = Math.Max(0, box.Items.OfType<ComboBoxItem>().ToList()
-            .FindIndex(item => string.Equals((string?)item.Tag, tag, StringComparison.OrdinalIgnoreCase)));
+    private void SelectByTagPreservingUnknown(ComboBox box, string tag)
+    {
+        if (_unknownComboItems.Remove(box, out var previous)) box.Items.Remove(previous);
+        var index = box.Items.OfType<ComboBoxItem>().ToList()
+            .FindIndex(item => string.Equals((string?)item.Tag, tag, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
+        {
+            box.SelectedIndex = index;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(tag))
+        {
+            box.SelectedIndex = 0;
+            return;
+        }
+        // 未知の列挙値をラウンドトリップで上書きしないよう、一時項目として選択を保持する。
+        var custom = new ComboBoxItem { Content = $"{tag} (preserved)", Tag = tag };
+        box.Items.Add(custom);
+        _unknownComboItems[box] = custom;
+        box.SelectedItem = custom;
+    }
     private static string TagOf(ComboBox box, string fallback)
         => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? fallback;
 
@@ -70,10 +93,10 @@ public partial class MainWindow : Window
         WebSearch.IsChecked = Bool(quick, "includeWebSearch", true);
         WindowsSettings.IsChecked = Bool(quick, "includeWindowsSettings", true);
         AzureRecent.IsChecked = Bool(quick, "includeAzureRecent", true);
-        SelectByTag(WebSearchEngine, Text(quick, "webSearchEngine", "google"));
+        SelectByTagPreservingUnknown(WebSearchEngine, Text(quick, "webSearchEngine", "google"));
         EditorCommand.Text = Text(quick, "editorCommand", "code");
         VisibleResults.Text = (quick["visibleResults"]?.GetValue<int?>() ?? 12).ToString();
-        SelectByTag(MonitorChoice, Text(quick, "monitor", "primary"));
+        SelectByTagPreservingUnknown(MonitorChoice, Text(quick, "monitor", "primary"));
         LoadSearchRanking(quick);
         LoadListSections(quick);
         AzureEnabled.IsChecked = Bool(AzureSettings(), "enabled", true);
@@ -96,7 +119,7 @@ public partial class MainWindow : Window
         };
         SearchSourceOrder.SelectionChanged += (_, _) => UpdateSearchRankingControls();
         ListSectionOrder.SelectionChanged += (_, _) => UpdateListSectionControls();
-        foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
+        foreach (var box in new[] { RecentFolders, FrequentFolders, OpenWindows, Bookmarks, BrowserHistory, EditorWorkspaces, Apps, Everything, SearchPaths, WebSearch, WindowsSettings, AzureRecent, AzureEnabled, AzurePullRequests, AzurePipelines, AzureWorkItems })
         {
             box.Checked += (_, _) => Changed();
             box.Unchecked += (_, _) => Changed();
@@ -104,14 +127,49 @@ public partial class MainWindow : Window
         VariablesGrid.CellEditEnding += (_, _) => Changed();
     }
 
-    private void RebuildTree()
+    private void RebuildTree(IReadOnlyList<int>? selectPath = null, bool focus = false)
     {
-        var root = new MenuNode("Main", [], _store.Items);
-        AddSubmenus(root);
-        MenuTree.Items.Clear();
-        var item = CreateTreeItem(root, MenuFilter.Text.Trim());
-        if (item is not null) MenuTree.Items.Add(item);
-        if (_selectedMenu is null) SelectTreeItem(item);
+        var previousMenu = _selectedMenu;
+        var targetPath = selectPath ?? previousMenu?.Path.ToList();
+        _rebuildingMenuTree = true;
+        try
+        {
+            var root = new MenuNode("Main", [], _store.Items);
+            AddSubmenus(root);
+            MenuTree.Items.Clear();
+            var item = CreateTreeItem(root, MenuFilter.Text.Trim());
+            if (item is not null) MenuTree.Items.Add(item);
+
+            var target = targetPath is not null ? FindTreeItem(MenuTree.Items, targetPath) : null;
+            if (target is not null)
+            {
+                target.IsSelected = true;
+                _selectedMenu = target.Tag as MenuNode;
+                if (focus) target.Focus();
+            }
+            else if (previousMenu is null || selectPath is not null)
+            {
+                if (item is not null)
+                {
+                    item.IsSelected = true;
+                    _selectedMenu = item.Tag as MenuNode;
+                    if (focus) item.Focus();
+                }
+                else
+                {
+                    _selectedMenu = null;
+                }
+            }
+            else
+            {
+                // フィルタで選択中グループが隠れている間も、そのメニューの編集対象は維持する。
+                _selectedMenu = previousMenu;
+            }
+        }
+        finally
+        {
+            _rebuildingMenuTree = false;
+        }
     }
 
     private static void AddSubmenus(MenuNode parent)
@@ -135,13 +193,6 @@ public partial class MainWindow : Window
         return item;
     }
 
-    private static void SelectTreeItem(TreeViewItem? item)
-    {
-        if (item is null) return;
-        item.IsSelected = true;
-        item.Focus();
-    }
-
     private void RefreshItems()
     {
         _rows.Clear();
@@ -162,11 +213,16 @@ public partial class MainWindow : Window
 
     private void MenuTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
+        if (_rebuildingMenuTree) return;
         _selectedMenu = (e.NewValue as TreeViewItem)?.Tag as MenuNode;
         RefreshItems();
     }
 
-    private void MenuFilter_Changed(object sender, TextChangedEventArgs e) => RebuildTree();
+    private void MenuFilter_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_rebuildingMenuTree) return;
+        RebuildTree();
+    }
     private void ItemSearch_Changed(object sender, TextChangedEventArgs e) => RefreshItems();
     private void ItemsGrid_DoubleClick(object sender, MouseButtonEventArgs e) => EditSelected();
 
@@ -178,6 +234,7 @@ public partial class MainWindow : Window
         if (editor.ShowDialog() != true || editor.Result is null) return;
         _selectedMenu.Items.Add(editor.Result);
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 
@@ -191,13 +248,15 @@ public partial class MainWindow : Window
             SelectMenu(row.MenuPath);
             ItemSearch.Clear();
             RefreshItems();
-            ItemsGrid.SelectedItem = _rows.FirstOrDefault(candidate => candidate.Index == row.Index);
+            if (_selectedMenu is not null && _selectedMenu.Path.SequenceEqual(row.MenuPath))
+                ItemsGrid.SelectedItem = _rows.FirstOrDefault(candidate => candidate.Index == row.Index);
             return;
         }
         var editor = new ItemEditorWindow(row.Type, row.Item) { Owner = this };
         if (editor.ShowDialog() != true || editor.Result is null || _selectedMenu is null) return;
         _selectedMenu.Items[row.Index] = editor.Result;
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 
@@ -225,6 +284,7 @@ public partial class MainWindow : Window
         if (rows.Count == 0 || _selectedMenu is null || MessageBox.Show(this, $"Remove {rows.Count} selected item(s)?", "Waypoint", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         foreach (var row in rows.OrderByDescending(row => row.Index)) _selectedMenu.Items.RemoveAt(row.Index);
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 
@@ -233,7 +293,7 @@ public partial class MainWindow : Window
         if (_selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         var rows = SelectedRows();
         foreach (var row in rows.OrderByDescending(row => row.Index)) _selectedMenu.Items.Insert(row.Index + 1, row.Item.DeepClone());
-        if (rows.Count > 0) { Changed(); RefreshItems(); }
+        if (rows.Count > 0) { Changed(); RebuildTree(); RefreshItems(); }
     }
 
     private void Up_Click(object sender, RoutedEventArgs e) => MoveSelected(-1);
@@ -249,6 +309,7 @@ public partial class MainWindow : Window
             (_selectedMenu.Items[row.Index], _selectedMenu.Items[other]) = (_selectedMenu.Items[other], _selectedMenu.Items[row.Index]);
         }
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 
@@ -276,9 +337,16 @@ public partial class MainWindow : Window
     private static string Lines(JsonNode? value) => string.Join(Environment.NewLine,
         (value as JsonArray ?? []).Select(entry => entry?.GetValue<string>() ?? ""));
 
-    private static JsonArray LinesToArray(string value) => new(value
-        .Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries)
-        .Select(line => (JsonNode?)line.Trim()).ToArray());
+    internal static JsonArray LinesToArray(string value, bool splitCommas = false)
+    {
+        var separators = splitCommas ? new[] { '\r', '\n', ',' } : new[] { '\r', '\n' };
+        return new(value
+            .Split(separators, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0)
+            .Select(line => (JsonNode?)line)
+            .ToArray());
+    }
 
     private void CommitAzureProject()
     {
@@ -286,7 +354,7 @@ public partial class MainWindow : Window
         var project = _selectedAzureProject.ProjectNode;
         project["organization"] = AzureOrganization.Text.Trim();
         project["project"] = AzureProject.Text.Trim();
-        project["aliases"] = LinesToArray(AzureAliases.Text);
+        project["aliases"] = LinesToArray(AzureAliases.Text, splitCommas: true);
         if (!int.TryParse(AzurePriority.Text, out var priority) || priority < 0) priority = 0;
         project["priority"] = priority;
         project["includePullRequests"] = AzurePullRequests.IsChecked == true;
@@ -326,18 +394,32 @@ public partial class MainWindow : Window
 
     private void ApplyControls()
     {
-        var settings = _store.Settings;
-        var quick = Object(settings, "quickLaunch");
-        CommitAzureProject();
+        // 編集中セルの内容を確定させてから全項目を一時変数へ検証する。
+        VariablesGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+        VariablesGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (string.IsNullOrWhiteSpace(QuickLaunchHotkey.Text)) throw new InvalidDataException("Quick Launch hotkey is required.");
+        if (string.IsNullOrWhiteSpace(EditorCommand.Text)) throw new InvalidDataException("Editor command is required.");
+        if (!int.TryParse(VisibleResults.Text, out var visible) || visible is < 12 or > 24) throw new InvalidDataException("Visible results must be between 12 and 24.");
+
+        var nextVariables = new List<KeyValuePair<string, string>>();
+        var seenVariableNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in _variables)
+        {
+            if (string.IsNullOrWhiteSpace(row.Name)) throw new InvalidDataException("Variable name is required.");
+            if (!seenVariableNames.Add(row.Name)) throw new InvalidDataException($"Variable name is duplicated: {row.Name}");
+            nextVariables.Add(new(row.Name, row.Value));
+        }
+
+        // 検証が通ってから資格情報と _store を更新する。
         if (AzurePat.Password.Length > 0)
         {
             CredentialStore.Save(AzureConnectionOrganization.Text, AzurePat.Password);
             AzurePat.Clear();
             AzureConnectionStatus.Text = "PAT saved to Credential Manager.";
         }
-        if (string.IsNullOrWhiteSpace(QuickLaunchHotkey.Text)) throw new InvalidDataException("Quick Launch hotkey is required.");
-        if (string.IsNullOrWhiteSpace(EditorCommand.Text)) throw new InvalidDataException("Editor command is required.");
-        if (!int.TryParse(VisibleResults.Text, out var visible) || visible is < 12 or > 24) throw new InvalidDataException("Visible results must be between 12 and 24.");
+        var settings = _store.Settings;
+        var quick = Object(settings, "quickLaunch");
+        CommitAzureProject();
         settings.Remove("trigger");
         settings.Remove("menu");
         quick["hotkey"] = QuickLaunchHotkey.Text.Trim();
@@ -362,25 +444,26 @@ public partial class MainWindow : Window
         AzureSettings()["enabled"] = AzureEnabled.IsChecked == true;
         var variables = _store.Variables;
         variables.Clear();
-        foreach (var row in _variables)
-        {
-            if (string.IsNullOrWhiteSpace(row.Name)) throw new InvalidDataException("Variable name is required.");
-            if (variables.ContainsKey(row.Name)) throw new InvalidDataException($"Variable name is duplicated: {row.Name}");
-            variables[row.Name] = row.Value;
-        }
+        foreach (var pair in nextVariables) variables[pair.Key] = pair.Value;
     }
 
     private void Window_Drop(object sender, System.Windows.DragEventArgs e)
     {
-        if (_selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text) || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (RootTabs.SelectedIndex != 0 || _selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text) || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        var added = 0;
         foreach (var path in (string[])e.Data.GetData(DataFormats.FileDrop))
         {
             var info = new FileInfo(path);
             var isFolder = Directory.Exists(path);
             if (!isFolder && !info.Exists) continue;
-            _selectedMenu.Items.Add(new JsonObject { ["type"] = isFolder ? "folder" : "file", ["name"] = Path.GetFileName(path), ["path"] = ConfigStore.EscapeLiteralPath(path) });
+            var name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrEmpty(name)) name = path;
+            _selectedMenu.Items.Add(new JsonObject { ["type"] = isFolder ? "folder" : "file", ["name"] = name, ["path"] = ConfigStore.EscapeLiteralPath(path) });
+            added++;
         }
+        if (added == 0) return;
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 

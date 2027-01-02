@@ -23,14 +23,16 @@ public sealed class ConfigStore
     public JsonObject Root { get; private set; } = new();
     public string ConfigPath { get; }
     private readonly bool _notifyTray;
+    private readonly Action? _notifyReload;
 
     public ConfigStore() : this(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "waypoint", "config.json"), notifyTray: true) { }
 
-    internal ConfigStore(string configPath, bool notifyTray = false)
+    internal ConfigStore(string configPath, bool notifyTray = false, Action? notifyReload = null)
     {
         ConfigPath = configPath;
         _notifyTray = notifyTray;
+        _notifyReload = notifyReload;
     }
     private string SharedSettingsPath => Path.Combine(Path.GetDirectoryName(ConfigPath)!, "shared.json");
     internal readonly record struct DiskVersion(string? ConfigText, string? SharedSettingsText);
@@ -104,10 +106,18 @@ public sealed class ConfigStore
         {
             mutex.ReleaseMutex();
         }
-        if (_notifyTray)
+        // shared.json の更新に失敗したときは常駐部に再読み込みを通知しない。
+        if (_notifyTray && sharedSaved)
         {
-            var tray = FindWindow("WaypointMessageWindow", null);
-            if (tray != 0) _ = PostMessage(tray, WmReloadConfig, 0, 0);
+            if (_notifyReload is not null)
+            {
+                _notifyReload();
+            }
+            else
+            {
+                var tray = FindWindow("WaypointMessageWindow", null);
+                if (tray != 0) _ = PostMessage(tray, WmReloadConfig, 0, 0);
+            }
         }
         return sharedSaved;
     }

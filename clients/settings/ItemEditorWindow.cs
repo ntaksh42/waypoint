@@ -7,6 +7,9 @@ namespace Waypoint.Settings;
 /// <summary>型ごとに必要な項目だけを出す、設定項目の小さな編集ダイアログ。</summary>
 public sealed class ItemEditorWindow : Window
 {
+    private static readonly string[] KnownFolders =
+        ["Desktop", "Documents", "Pictures", "Downloads", "Music", "Videos", "Profile", "Public", "Recent", "StartMenu"];
+
     private readonly string _kind;
     private readonly JsonObject? _source;
     private readonly TextBox _name = new();
@@ -31,7 +34,7 @@ public sealed class ItemEditorWindow : Window
         _open.Items.Add("New window");
         _open.Items.Add("Reuse Explorer window");
         _open.SelectedIndex = 0;
-        _knownFolder.ItemsSource = new[] { "Desktop", "Documents", "Pictures", "Downloads", "Music", "Videos", "Profile", "Public", "Recent", "StartMenu" };
+        _knownFolder.ItemsSource = KnownFolders;
         _knownFolder.SelectedIndex = 0;
         AddText(panel, "Name", _name);
         switch (_kind)
@@ -63,13 +66,25 @@ public sealed class ItemEditorWindow : Window
         Load(source);
     }
 
+    internal static string NormalizeKnownFolder(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Desktop";
+        var trimmed = raw.Trim();
+        if (trimmed.Equals("appdata", StringComparison.OrdinalIgnoreCase)) return "RoamingAppData";
+        return KnownFolders.FirstOrDefault(item => item.Equals(trimmed, StringComparison.OrdinalIgnoreCase)) ?? trimmed;
+    }
+
     private void Load(JsonObject? source)
     {
         if (source is null) return;
         _name.Text = source["name"]?.GetValue<string>() ?? "";
         _path.Text = source["path"]?.GetValue<string>() ?? "";
         _target.Text = source["target"]?.GetValue<string>() ?? "";
-        _knownFolder.SelectedItem = source["knownFolder"]?.GetValue<string>() ?? "Desktop";
+        var knownFolder = NormalizeKnownFolder(source["knownFolder"]?.GetValue<string>());
+        var items = KnownFolders.ToList();
+        if (!items.Contains(knownFolder, StringComparer.OrdinalIgnoreCase)) items.Add(knownFolder);
+        _knownFolder.ItemsSource = items;
+        _knownFolder.SelectedItem = items.First(item => item.Equals(knownFolder, StringComparison.OrdinalIgnoreCase));
         _open.SelectedIndex = source["open"]?.GetValue<string>() == "reuse" ? 1 : 0;
         _showBranch.IsChecked = source["showBranch"]?.GetValue<bool?>() ?? false;
     }

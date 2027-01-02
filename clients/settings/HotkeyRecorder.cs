@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Threading;
 
 namespace Waypoint.Settings;
 
@@ -23,24 +24,72 @@ public sealed class HotkeyRecorder : IDisposable
     private const int VkRightControl = 0xA3;
     private const int VkLeftMenu = 0xA4;
     private const int VkRightMenu = 0xA5;
+    private const long MaxRecordingMs = 30_000;
+    private const long FinishedGraceMs = 1_000;
     private HookProc? _callback;
     private nint _hook;
+    private DispatcherTimer? _watchdog;
+    private long _startedAtTicks;
+    private long _finishedAtTicks;
     private readonly HashSet<int> _consumedKeys = [];
     private bool _finished;
+    public bool IsRecording => _hook != 0;
     public event Action<string?>? Captured;
 
     public void Start()
     {
         Stop();
         _finished = false;
+        _startedAtTicks = Environment.TickCount64;
+        _finishedAtTicks = 0;
         _callback = Callback;
         _hook = SetWindowsHookEx(WhKeyboardLl, _callback, GetModuleHandle(null), 0);
-        if (_hook == 0) throw new InvalidOperationException("Could not start hotkey recording.");
+        if (_hook == 0)
+        {
+            _callback = null;
+            throw new InvalidOperationException("Could not start hotkey recording.");
+        }
+        if (Application.Current is { Dispatcher: { } dispatcher })
+        {
+            _watchdog = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(250),
+            };
+            _watchdog.Tick += OnWatchdogTick;
+            _watchdog.Start();
+        }
+    }
+
+    private void OnWatchdogTick(object? sender, EventArgs e)
+    {
+        if (_hook == 0) { Stop(); return; }
+        var now = Environment.TickCount64;
+        // WM_KEYUP を取り逃がしても OS の入力を奪い続けないよう、確定後は一定時間で解除する。
+        if (_finished && now - _finishedAtTicks >= FinishedGraceMs)
+        {
+            Stop();
+            return;
+        }
+        if (!_finished && now - _startedAtTicks >= MaxRecordingMs) Finish(null);
     }
 
     private nint Callback(int code, nint wParam, nint lParam)
     {
         if (code < 0) return CallNextHookEx(_hook, code, wParam, lParam);
+        var now = Environment.TickCount64;
+        if (_finished && now - _finishedAtTicks >= FinishedGraceMs)
+        {
+            var hook = _hook;
+            Stop();
+            return CallNextHookEx(hook, code, wParam, lParam);
+        }
+        if (!_finished && now - _startedAtTicks >= MaxRecordingMs)
+        {
+            var hook = _hook;
+            Stop();
+            Application.Current?.Dispatcher.BeginInvoke(() => Captured?.Invoke(null));
+            return CallNextHookEx(hook, code, wParam, lParam);
+        }
         var key = Marshal.ReadInt32(lParam);
         if (wParam == WmKeyUp || wParam == WmSysKeyUp)
         {
@@ -68,14 +117,20 @@ public sealed class HotkeyRecorder : IDisposable
         if (Down(VkMenu) || consumedKeys.Contains(VkLeftMenu) || consumedKeys.Contains(VkRightMenu)) parts.Add("Alt");
         if (Down(VkShift) || consumedKeys.Contains(VkLeftShift) || consumedKeys.Contains(VkRightShift)) parts.Add("Shift");
         if (Down(VkLwin) || Down(VkRwin)) parts.Add("Win");
+        // 修飾キーなしの英数字や Space は通常入力を奪うため拒否し、F1–F24 のみ単体を許す。
+        if (parts.Count == 0 && !IsFunctionKey(key)) return null;
         parts.Add(name);
         return string.Join('+', parts);
     }
 
+    private static bool IsFunctionKey(int key) => key is >= 0x70 and <= 0x87;
+
     private void Finish(string? value)
     {
         _finished = true;
-        Application.Current.Dispatcher.BeginInvoke(() => Captured?.Invoke(value));
+        _finishedAtTicks = Environment.TickCount64;
+        if (_consumedKeys.Count == 0) Stop();
+        Application.Current?.Dispatcher.BeginInvoke(() => Captured?.Invoke(value));
     }
 
     private static bool Pressed(int key) => (GetAsyncKeyState(key) & 0x8000) != 0;
@@ -90,10 +145,19 @@ public sealed class HotkeyRecorder : IDisposable
 
     public void Stop()
     {
+        if (_watchdog is not null)
+        {
+            _watchdog.Stop();
+            _watchdog.Tick -= OnWatchdogTick;
+            _watchdog = null;
+        }
         if (_hook != 0) UnhookWindowsHookEx(_hook);
         _hook = 0;
         _callback = null;
         _consumedKeys.Clear();
+        _finished = false;
+        _startedAtTicks = 0;
+        _finishedAtTicks = 0;
     }
 
     public void Dispose() => Stop();
