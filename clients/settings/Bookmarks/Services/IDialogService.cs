@@ -19,6 +19,10 @@ internal interface IDialogService
     /// <returns>置換の指定。キャンセルなら null。</returns>
     public ReplaceSpec? AskReplace(IReadOnlyList<BookmarkNode> targets, string scopeLabel);
 
+    /// <summary>重複グループを見比べて削除対象を選ぶ。</summary>
+    /// <returns>削除する項目の一覧。キャンセルなら null。</returns>
+    public IReadOnlyList<BookmarkNode>? ReviewDuplicates(IReadOnlyList<DuplicateGroup> groups);
+
     public void OpenUrl(string url);
     public void OpenFolder(string path);
 }

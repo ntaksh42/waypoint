@@ -46,6 +46,13 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
     private bool _duplicatesOnly;
     private bool _includeSubFolders = true;
     private string _statusText = "";
+    private int _duplicateGroupCount;
+    private int _totalBookmarkCount;
+    private bool _showEmptyState;
+    private string _emptyStateTitle = "";
+    private string _emptyStateDetail = "";
+    private bool _showLaunchEdgeInEmptyState;
+    private bool _showClearFilterInEmptyState;
 
     public BookmarkEditorViewModel(IBookmarkConnection connection, IDialogService dialogs, IBackupService backups,
         IEdgeLauncher launcher, IUiDispatcher ui, ILog log)
@@ -98,6 +105,59 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
     }
 
     public string ConnectionText => IsConnected ? "● Connected to Edge" : "○ Not connected";
+
+    public int DuplicateGroupCount
+    {
+        get => _duplicateGroupCount;
+        private set
+        {
+            if (!SetProperty(ref _duplicateGroupCount, value)) return;
+            Raise(nameof(HasDuplicates));
+            Raise(nameof(DuplicatesButtonLabel));
+        }
+    }
+
+    public bool HasDuplicates => _duplicateGroupCount > 0;
+
+    public string DuplicatesButtonLabel => _duplicateGroupCount > 0
+        ? $"Duplicates ({_duplicateGroupCount})"
+        : "Duplicates";
+
+    public int TotalBookmarkCount
+    {
+        get => _totalBookmarkCount;
+        private set => SetProperty(ref _totalBookmarkCount, value);
+    }
+
+    public bool ShowEmptyState
+    {
+        get => _showEmptyState;
+        private set => SetProperty(ref _showEmptyState, value);
+    }
+
+    public string EmptyStateTitle
+    {
+        get => _emptyStateTitle;
+        private set => SetProperty(ref _emptyStateTitle, value);
+    }
+
+    public string EmptyStateDetail
+    {
+        get => _emptyStateDetail;
+        private set => SetProperty(ref _emptyStateDetail, value);
+    }
+
+    public bool ShowLaunchEdgeInEmptyState
+    {
+        get => _showLaunchEdgeInEmptyState;
+        private set => SetProperty(ref _showLaunchEdgeInEmptyState, value);
+    }
+
+    public bool ShowClearFilterInEmptyState
+    {
+        get => _showClearFilterInEmptyState;
+        private set => SetProperty(ref _showClearFilterInEmptyState, value);
+    }
 
     private bool IsBusy
     {
@@ -263,119 +323,6 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
             UpdateStatus();
             OnEditabilityChanged();
         }
-    }
-
-    // ---- 表示の組み立て ----
-
-    private void RebuildFolders()
-    {
-        foreach (var f in FolderRoots.SelectMany(r => r.SelfAndDescendants()))
-        {
-            if (f.Id is null) continue;
-            if (f.IsExpanded) _expandedFolderIds.Add(f.Id); else _expandedFolderIds.Remove(f.Id);
-        }
-
-        _isRebuilding = true;
-        FolderRoots.Clear();
-        var all = new FolderViewModel(null, "All bookmarks", _tree.Bookmarks.Count(), null, OnFolderSelected) { IsExpanded = true };
-        foreach (var root in _tree.Roots) all.Children.Add(BuildFolder(root, all));
-        FolderRoots.Add(all);
-
-        var selected = all.SelfAndDescendants().FirstOrDefault(f => f.Id == _scopeFolderId) ?? all;
-        _scopeFolderId = selected.Id;
-        SelectedFolder = selected;
-        selected.IsSelected = true;
-        for (var p = selected.Parent; p is not null; p = p.Parent) p.IsExpanded = true;
-        _isRebuilding = false;
-
-        RebuildRows();
-    }
-
-    private FolderViewModel BuildFolder(BookmarkNode node, FolderViewModel parent)
-    {
-        var folder = new FolderViewModel(node, node.Title, node.BookmarkCount, parent, OnFolderSelected)
-        {
-            IsExpanded = _expandedFolderIds.Contains(node.Id),
-        };
-        foreach (var child in node.Children.Where(c => c.IsFolder)) folder.Children.Add(BuildFolder(child, folder));
-        return folder;
-    }
-
-    private void OnFolderSelected(FolderViewModel folder)
-    {
-        if (_isRebuilding) return;
-        _scopeFolderId = folder.Id;
-        SelectedFolder = folder;
-        RebuildRows();
-    }
-
-    private void RebuildRows()
-    {
-        var keep = Rows.Where(r => r.IsSelected).Select(r => r.Node.Id).ToHashSet();
-        var scope = _scopeFolderId is null ? null : _tree.Find(_scopeFolderId);
-        IEnumerable<BookmarkNode> source = scope is null ? _tree.Flatten()
-            : _includeSubFolders ? scope.Descendants()
-            : scope.Children;
-
-        var urlCounts = DuplicateFinder.CountByUrl(_tree);
-        var words = _searchText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-
-        _isRebuilding = true;
-        Rows.Clear();
-        foreach (var node in source.Where(n => !n.IsFolder))
-        {
-            var isDuplicate = !string.IsNullOrWhiteSpace(node.Url) && urlCounts.GetValueOrDefault(DuplicateFinder.KeyOf(node.Url)) > 1;
-            if (_duplicatesOnly && !isDuplicate) continue;
-            if (words.Length > 0 && !Matches(node, words)) continue;
-            Rows.Add(new RowViewModel(node, _snapshotConnectionEpoch, _displayedSnapshot, isDuplicate, OnRowSelectionChanged)
-            {
-                IsSelected = keep.Contains(node.Id),
-            });
-        }
-        _isRebuilding = false;
-
-        _selectedRowCount = Rows.Count(r => r.IsSelected);
-        UpdateStatus();
-        RefreshCommands();
-    }
-
-    private static bool Matches(BookmarkNode node, string[] words)
-    {
-        var haystack = $"{node.Title}\n{node.Url}\n{node.FolderPath}";
-        return words.All(w => haystack.Contains(w, StringComparison.CurrentCultureIgnoreCase));
-    }
-
-    /// <summary>複数行の選択が一度に変わると何度も呼ばれるため、画面側の更新は 1 回にまとめる。</summary>
-    private void OnRowSelectionChanged()
-    {
-        if (_isRebuilding || _selectionUpdatePending) return;
-        _selectionUpdatePending = true;
-        _ui.Post(() =>
-        {
-            _selectionUpdatePending = false;
-            _selectedRowCount = Rows.Count(r => r.IsSelected);
-            UpdateStatus();
-            RefreshCommands();
-        });
-    }
-
-    private void UpdateStatus()
-    {
-        if (_displayedSnapshot is null || (IsConnected && !_hasConnectionSnapshot))
-        {
-            StatusText = IsConnected ? "Loading bookmarks…" : "Open Edge with the Waypoint Tab Bridge extension enabled.";
-            return;
-        }
-        var filtering = _searchText.Trim().Length > 0 || _duplicatesOnly;
-        StatusText = $"Showing {Rows.Count} of {_tree.Bookmarks.Count()} · {_selectedRowCount} selected"
-                     + (filtering ? " (filtered)" : "")
-                     + (IsConnected ? "" : " · Disconnected from Edge");
-    }
-
-    private void ClearFilter()
-    {
-        SearchText = "";
-        DuplicatesOnly = false;
     }
 
     // ---- 実行の枠組み ----

@@ -228,6 +228,7 @@ public class BookmarkRefreshReconnectTests
         public string? Ask(string title, string label, string initial) => null;
         public BookmarkNode? PickFolder(string title, BookmarkTree tree) => null;
         public ReplaceSpec? AskReplace(IReadOnlyList<BookmarkNode> targets, string scopeLabel) => null;
+        public IReadOnlyList<BookmarkNode>? ReviewDuplicates(IReadOnlyList<DuplicateGroup> groups) => null;
         public void OpenUrl(string url) => throw new Win32Exception("url failed");
         public void OpenFolder(string path) => throw new IOException("folder failed");
     }

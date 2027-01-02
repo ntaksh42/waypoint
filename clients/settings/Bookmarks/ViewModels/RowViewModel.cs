@@ -20,6 +20,7 @@ internal sealed class RowViewModel : ViewModelBase
         _title = node.Title;
         _url = node.Url ?? "";
         FolderPath = node.FolderPath;
+        IsDuplicate = isDuplicate;
         DuplicateMark = isDuplicate ? "Dup" : "";
         _onSelectionChanged = onSelectionChanged;
     }
@@ -42,6 +43,7 @@ internal sealed class RowViewModel : ViewModelBase
     }
 
     public string FolderPath { get; }
+    public bool IsDuplicate { get; }
     public string DuplicateMark { get; }
 
     public bool IsSelected

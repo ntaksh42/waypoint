@@ -381,8 +381,47 @@ public partial class BookmarkEditorViewModelTests
     {
         Run(_vm.RemoveDuplicatesCommand);
 
-        Assert.Equal(1, _dialogs.ConfirmCount);
+        Assert.Equal(1, _dialogs.ReviewDuplicatesCount);
         Assert.Equal(new[] { "Google", "Docs", "Mail" }, _store.ToTree().Bookmarks.Select(b => b.Title));
+    }
+
+    [Fact]
+    public void Removing_duplicates_deletes_only_the_items_selected_in_review_dialog()
+    {
+        _dialogs.ReviewDuplicatesAnswer = groups => new[] { groups.Single().Items[0] };
+
+        Run(_vm.RemoveDuplicatesCommand);
+
+        Assert.Equal(new[] { "Docs", "Mail", "Google 2" }, _store.ToTree().Bookmarks.Select(b => b.Title));
+    }
+
+    [Fact]
+    public void Cancelling_duplicate_review_deletes_nothing()
+    {
+        _dialogs.ReviewDuplicatesAnswer = _ => null;
+
+        Run(_vm.RemoveDuplicatesCommand);
+
+        Assert.Equal(4, _vm.Rows.Count);
+        Assert.Empty(_store.Calls);
+    }
+
+    [Fact]
+    public void Empty_state_and_duplicate_count_follow_connection_and_filter()
+    {
+        Assert.False(_vm.ShowEmptyState);
+        Assert.Equal(1, _vm.DuplicateGroupCount);
+        Assert.Equal("Duplicates (1)", _vm.DuplicatesButtonLabel);
+
+        _vm.SearchText = "no-such-bookmark";
+        Assert.True(_vm.ShowEmptyState);
+        Assert.True(_vm.ShowClearFilterInEmptyState);
+        Assert.False(_vm.ShowLaunchEdgeInEmptyState);
+
+        _connection.Disconnect();
+        Assert.True(_vm.ShowEmptyState);
+        Assert.True(_vm.ShowLaunchEdgeInEmptyState);
+        Assert.False(_vm.ShowClearFilterInEmptyState);
     }
 
     [Fact]

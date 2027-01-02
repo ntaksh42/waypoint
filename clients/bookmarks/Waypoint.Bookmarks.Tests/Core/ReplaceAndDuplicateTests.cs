@@ -145,6 +145,22 @@ public class DuplicateFinderTests
     }
 
     [Fact]
+    public void FindGroups_groups_matching_urls_with_two_or_more_items()
+    {
+        var tree = TreeOf(
+            ("first", "https://example.com/a"),
+            ("second", "https://EXAMPLE.com/a/"),
+            ("unique", "https://example.com/b"),
+            ("third", "https://example.com/a"));
+
+        var groups = DuplicateFinder.FindGroups(tree);
+
+        var group = Assert.Single(groups);
+        Assert.Equal("https://example.com/a", group.DisplayUrl);
+        Assert.Equal(new[] { "first", "second", "third" }, group.Items.Select(n => n.Title));
+    }
+
+    [Fact]
     public void FindExtras_returns_second_and_later_occurrences_only()
     {
         var tree = TreeOf(("first", "https://example.com/a"), ("second", "https://EXAMPLE.com/a/"), ("third", "https://example.com/a"),

@@ -12,11 +12,13 @@ internal sealed class FakeDialogs : IDialogService
     public string? AskAnswer { get; set; }
     public Func<BookmarkTree, BookmarkNode?>? PickFolderAnswer { get; set; }
     public ReplaceSpec? ReplaceAnswer { get; set; }
+    public Func<IReadOnlyList<DuplicateGroup>, IReadOnlyList<BookmarkNode>?>? ReviewDuplicatesAnswer { get; set; }
 
     public List<string> Infos { get; } = new();
     public List<string> Warnings { get; } = new();
     public List<string> OpenedUrls { get; } = new();
     public int ConfirmCount { get; private set; }
+    public int ReviewDuplicatesCount { get; private set; }
 
     public bool Confirm(string title, string message)
     {
@@ -29,6 +31,14 @@ internal sealed class FakeDialogs : IDialogService
     public string? Ask(string title, string label, string initial) => AskAnswer;
     public BookmarkNode? PickFolder(string title, BookmarkTree tree) => PickFolderAnswer?.Invoke(tree);
     public ReplaceSpec? AskReplace(IReadOnlyList<BookmarkNode> targets, string scopeLabel) => ReplaceAnswer;
+
+    public IReadOnlyList<BookmarkNode>? ReviewDuplicates(IReadOnlyList<DuplicateGroup> groups)
+    {
+        ReviewDuplicatesCount++;
+        if (ReviewDuplicatesAnswer is not null) return ReviewDuplicatesAnswer(groups);
+        return groups.SelectMany(g => g.Items.Skip(1)).ToList();
+    }
+
     public void OpenUrl(string url) => OpenedUrls.Add(url);
     public void OpenFolder(string path) { }
 }
