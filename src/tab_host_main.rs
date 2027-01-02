@@ -31,7 +31,9 @@ fn main() {
     let Ok(window) = create_window() else {
         return;
     };
-    let _marker = waypoint::window_instance::WindowMarker::attach(window).ok();
+    let Ok(_marker) = waypoint::window_instance::WindowMarker::attach(window) else {
+        return;
+    };
     // HWND は raw pointer を持つため Send ではない。値だけを整数として渡し、
     // reader スレッド側で戻す (PostMessageW にしか使わない)。
     let reader_window = window.0 as isize;

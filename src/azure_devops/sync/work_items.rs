@@ -14,7 +14,7 @@ use super::super::api::{fetch_work_items, http_client};
 use super::super::auth_cache::OrganizationValues;
 use super::super::convert::valid_project;
 use super::super::credential::load_credential;
-use super::common::{join_worker, lock_recovering};
+use super::common::{credential_error_message, format_failure, join_worker, lock_recovering};
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkItemReply {
@@ -65,8 +65,8 @@ pub fn search_work_items_async(
                                     load_credential(&project.organization)
                                 }) {
                                     Some(Ok(pat)) => fetch_work_items(client, project, pat, query),
-                                    Some(Err(_)) | None => {
-                                        Err(format!("{}: no PAT", project.organization))
+                                    cached => {
+                                        Err(credential_error_message(&project.organization, cached))
                                     }
                                 };
                                 (*project, outcome)
@@ -89,7 +89,7 @@ pub fn search_work_items_async(
                                 "azure devops: work item search {}/{} failed: {error}",
                                 project.organization, project.project
                             ));
-                            failures.push(format!("{}/{}", project.organization, project.project));
+                            failures.push(format_failure(project, &error));
                         }
                     }
                 }

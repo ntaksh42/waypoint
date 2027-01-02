@@ -6,15 +6,31 @@ use std::path::Path;
 /// `contents` を `path` へ書き出し、`sync_all` でディスクまで確定させる。
 /// 書き込みや同期に失敗したら作りかけのファイルを削除してエラーを返す。
 pub(super) fn write_synced(path: &Path, contents: &str) -> io::Result<()> {
+    write_bytes_synced(path, contents.as_bytes())
+}
+
+/// バイト列をそのまま `path` へ書き出し、`sync_all` で確定させる。
+pub(super) fn write_bytes_synced(path: &Path, contents: &[u8]) -> io::Result<()> {
     let result = (|| {
         let mut file = std::fs::File::create(path)?;
-        file.write_all(contents.as_bytes())?;
+        file.write_all(contents)?;
         file.sync_all()
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(path);
     }
     result
+}
+
+/// `shared.json` などの退避先 (`bak.json`) を更新せずにバイト列を原子的に復元する。
+pub(super) fn restore_atomic_bytes(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    write_bytes_synced(&tmp, contents)?;
+    if let Err(e) = replace_atomic(&tmp, path, None) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// 作成済みの `src` で `dst` を原子的に置き換える。

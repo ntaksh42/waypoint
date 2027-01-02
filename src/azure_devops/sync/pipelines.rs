@@ -14,7 +14,7 @@ use super::super::auth_cache::OrganizationValues;
 use super::super::convert::{pipeline_cached_row_to_candidate, valid_project};
 use super::super::credential::load_credential;
 use super::super::{Candidate, title_match_quality};
-use super::common::{join_worker, lock_recovering};
+use super::common::{credential_error_message, format_failure, join_worker, lock_recovering};
 use super::work_items::WorkItemReply;
 
 /// Pipeline のライブ検索結果。同じ理由で独立した `reply_id` 空間を使う。
@@ -68,8 +68,8 @@ pub fn search_pipelines_live_async(
                                                 .collect()
                                         })
                                     }
-                                    Some(Err(_)) | None => {
-                                        Err(format!("{}: no PAT", project.organization))
+                                    cached => {
+                                        Err(credential_error_message(&project.organization, cached))
                                     }
                                 };
                                 (*project, outcome)
@@ -92,7 +92,7 @@ pub fn search_pipelines_live_async(
                                 "azure devops: live pipeline search {}/{} failed: {error}",
                                 project.organization, project.project
                             ));
-                            failures.push(format!("{}/{}", project.organization, project.project));
+                            failures.push(format_failure(project, &error));
                         }
                     }
                 }

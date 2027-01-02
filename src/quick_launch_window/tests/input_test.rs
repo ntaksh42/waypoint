@@ -207,11 +207,23 @@ fn reveal_and_elevate_exclude_non_filesystem_and_shell_targets() {
     let ops = operations(&shell_app, false);
     assert!(!ops.iter().any(|(op, ..)| *op == Operation::RunElevated));
     assert!(!ops.iter().any(|(op, ..)| *op == Operation::Reveal));
+    assert!(!ops.iter().any(|(op, ..)| *op == Operation::AddToFavorites));
     let hints = footer_hints(Some(&shell_app));
     assert!(
-        !hints
+        !hints.iter().any(|(_, label)| {
+            *label == "As admin" || *label == "Reveal" || *label == "Favorite"
+        })
+    );
+    let shell_item = make("  SHELL:MyComputerFolder", Action::OpenWithDefaultHandler);
+    assert!(
+        !operations(&shell_item, false)
             .iter()
-            .any(|(_, label)| *label == "As admin" || *label == "Reveal")
+            .any(|(op, ..)| *op == Operation::AddToFavorites)
+    );
+    assert!(
+        !footer_hints(Some(&shell_item))
+            .iter()
+            .any(|(_, label)| *label == "Favorite")
     );
 
     let exe = make(r"C:\Windows\notepad.exe", Action::LaunchApp);

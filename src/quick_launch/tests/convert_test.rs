@@ -253,3 +253,53 @@ fn launch_app_entry_converts_to_file_item() {
         }
     );
 }
+
+#[test]
+fn dedup_preserves_url_path_and_query_case_while_folding_host_and_local_paths() {
+    let config = Config {
+        items: vec![
+            Item::Shell {
+                name: "Repo Upper".into(),
+                target: "https://example.com/Repo?Key=A".into(),
+            },
+            Item::Shell {
+                name: "Repo Same".into(),
+                target: "HTTPS://EXAMPLE.COM/Repo?Key=A".into(),
+            },
+            Item::Shell {
+                name: "Repo Lower".into(),
+                target: "https://example.com/repo?Key=a".into(),
+            },
+            Item::Folder {
+                name: "Docs First".into(),
+                path: r"C:\Work\Docs".into(),
+                open: None,
+                icon: None,
+                show_branch: false,
+            },
+            Item::Folder {
+                name: "Docs Dup".into(),
+                path: r"c:\work\docs".into(),
+                open: None,
+                icon: None,
+                show_branch: false,
+            },
+        ],
+        ..config_without_live_scans()
+    };
+    let index = Index::build(&config, &Menus::default());
+    let repos: Vec<_> = index
+        .search("repo")
+        .into_iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(repos.len(), 2);
+    assert!(repos.contains(&"Repo Upper"));
+    assert!(repos.contains(&"Repo Lower"));
+    let docs: Vec<_> = index
+        .search("docs")
+        .into_iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(docs, ["Docs First"]);
+}

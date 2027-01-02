@@ -19,7 +19,7 @@ pub use pull_requests::list_repository_names;
 
 pub(crate) use pipelines::fetch_pipelines;
 pub(crate) use pull_request_by_id::fetch_pull_request_by_id;
-pub(crate) use pull_requests::{fetch_pull_requests_live, fetch_repositories};
+pub(crate) use pull_requests::{fetch_pull_requests_live, fetch_repositories, short_ref};
 pub(crate) use work_items::{RecentActivityPaths, fetch_recent_activity_paths, fetch_work_items};
 
 /// Active PR と Work Item は共有キャッシュ (`shared_cache`) にだけ書き、

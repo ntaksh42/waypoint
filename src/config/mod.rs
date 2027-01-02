@@ -229,82 +229,17 @@ impl Default for Config {
 }
 
 impl Config {
-    /// ルートメニューの末尾へ項目を追加する。同じパス (大文字小文字を
-    /// 区別しない) を持つ項目がメニュー階層のどこかに既にあれば何もしない
-    /// (Quick Launch からの登録で重複を作らないため)。
-    /// 追加した場合は true を返す。
+    /// ルートメニューの末尾へ項目を追加する。同じパス・`shell:` 対象 (大文字小文字を
+    /// 区別しない。URL はスキームとホストだけ区別しない) を持つ項目が既にあれば何もしない。
     pub fn add_item_if_new(&mut self, item: Item) -> bool {
-        if item_path(&item).is_some_and(|path| {
-            let key = favorite_path_key(path, &self.variables);
-            contains_path(&self.items, &key, &self.variables)
-        }) {
+        if favorite::favorite_item_key(&item, &self.variables)
+            .is_some_and(|key| favorite::contains_path(&self.items, &key, &self.variables))
+        {
             return false;
         }
         self.items.push(item);
         true
     }
-}
-
-fn item_path(item: &Item) -> Option<&str> {
-    match item {
-        Item::Folder { path, .. } | Item::File { path, .. } => Some(path),
-        _ => None,
-    }
-}
-
-fn favorite_path_key(path: &str, variables: &BTreeMap<String, String>) -> (String, bool) {
-    // 展開できなかった古い項目で、同じ実パスの登録を妨げない。
-    let expanded = expand(path, variables);
-    (
-        normalize_favorite_path(expanded.as_deref().unwrap_or(path)),
-        expanded.is_some(),
-    )
-}
-
-/// 区切り文字を `\` に揃え、ルート (`C:\` や `\\server\share\`) 以外の末尾区切りを落とす。
-fn normalize_favorite_path(path: &str) -> String {
-    let mut normalized = path.replace('/', "\\").to_lowercase();
-    let min_len = root_prefix_len(&normalized);
-    while normalized.len() > min_len && normalized.ends_with('\\') {
-        normalized.pop();
-    }
-    normalized
-}
-
-fn root_prefix_len(lower_backslash: &str) -> usize {
-    let bytes = lower_backslash.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
-        return 3;
-    }
-    if let Some(rest) = lower_backslash.strip_prefix("\\\\") {
-        let mut parts = rest.splitn(3, '\\');
-        if let (Some(server), Some(share)) = (parts.next(), parts.next())
-            && !server.is_empty()
-            && !share.is_empty()
-        {
-            let share_end = 2 + server.len() + 1 + share.len();
-            return if bytes.get(share_end) == Some(&b'\\') {
-                share_end + 1
-            } else {
-                share_end
-            };
-        }
-    }
-    1
-}
-
-fn contains_path(
-    items: &[Item],
-    key: &(String, bool),
-    variables: &BTreeMap<String, String>,
-) -> bool {
-    items.iter().any(|item| match item {
-        Item::Folder { path: p, .. } | Item::File { path: p, .. } => {
-            favorite_path_key(p, variables) == *key
-        }
-        Item::Submenu { items, .. } => contains_path(items, key, variables),
-        _ => false,
-    })
 }
 
 fn default_true() -> bool {
@@ -422,10 +357,7 @@ fn parse_json<T: serde::de::DeserializeOwned>(text: &str) -> serde_json::Result<
 }
 
 /// 設定を保存する。temp に書いてから置換し、途中状態を残さない (FR-7.3) 。
-///
-/// 環境非依存な `settings` は `shared.json` へも複製書き出しする (FR-7.7)。
-/// こちらの失敗は致命的ではないため、`config.json` の保存が成功していれば
-/// エラーにしない (ログにのみ残す)。
+/// `shared.json` を先に書き出し、失敗時はエラーを返して `config.json` との乖離を防ぐ (FR-7.7)。
 pub fn save(cfg: &Config) -> std::io::Result<()> {
     let Some(path) = config_path() else {
         return Err(std::io::Error::other("APPDATA を解決できない"));
@@ -445,17 +377,37 @@ fn save_at(path: &Path, cfg: &Config, initializing: bool) -> std::io::Result<()>
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // 手編集するので整形して書く。日本語はエスケープされない (serde_json の既定)
     let text = serde_json::to_string_pretty(cfg).map_err(std::io::Error::other)?;
-    write_atomic(path, &text)?;
-
     let shared_path = path.with_file_name("shared.json");
-    if (!initializing
-        || std::fs::symlink_metadata(&shared_path)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
-        && let Err(e) = save_shared_settings(&shared_path, &cfg.settings)
-    {
-        crate::panic_log::record(&format!("shared.json の書き出しに失敗: {e}"));
+    let shared_missing = std::fs::symlink_metadata(&shared_path)
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let write_shared = !initializing || shared_missing;
+    let prev_shared = if write_shared && !shared_missing {
+        Some(std::fs::read(&shared_path)?)
+    } else {
+        None
+    };
+    if write_shared {
+        save_shared_settings(&shared_path, &cfg.settings)?;
+    }
+    if let Err(e) = write_atomic(path, &text) {
+        if write_shared {
+            match (&prev_shared, shared_missing) {
+                (Some(prev), _) => {
+                    if let Err(re) = atomic::restore_atomic_bytes(&shared_path, prev) {
+                        crate::panic_log::record(&format!(
+                            "shared.json の巻き戻しに失敗 ({}): {re}",
+                            shared_path.display()
+                        ));
+                    }
+                }
+                (None, true) => {
+                    let _ = std::fs::remove_file(&shared_path);
+                }
+                (None, false) => {}
+            }
+        }
+        return Err(e);
     }
     Ok(())
 }

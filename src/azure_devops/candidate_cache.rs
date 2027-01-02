@@ -28,35 +28,16 @@ fn pr_history_candidates(settings: &AzureDevOpsSettings) -> Vec<Candidate> {
     let Ok(connection) = open_cache_read_only() else {
         return Vec::new();
     };
-    let Ok(mut statement) = connection.prepare(
-        "SELECT organization, project, kind, item_id, status, name, detail, url, is_mine
-         FROM candidates WHERE kind = 'pr'",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = statement.query_map([], |row| {
-        Ok(CachedRow {
-            organization: row.get(0)?,
-            project: row.get(1)?,
-            kind: row.get(2)?,
-            item_id: row.get(3)?,
-            status: row.get(4)?,
-            name: row.get(5)?,
-            detail: row.get(6)?,
-            url: row.get(7)?,
-            is_mine: row.get::<_, i64>(8)? != 0,
-            is_author: false,
-            is_reviewer: false,
-            // Completed/Abandoned の履歴だけを持つテーブルなので、
-            // Active 前提の導出フラグはすべて false で正しい。
-            is_draft: false,
-            needs_my_review: false,
-            waiting_for_others: false,
-            ready_to_complete: false,
-            is_stale: false,
-        })
-    }) else {
-        return Vec::new();
+    pr_history_candidates_from_conn(&connection, settings)
+}
+
+fn pr_history_candidates_from_conn(
+    connection: &rusqlite::Connection,
+    settings: &AzureDevOpsSettings,
+) -> Vec<Candidate> {
+    let rows = match read_pr_history_rows(connection) {
+        Ok(rows) => rows,
+        Err(_) => return Vec::new(),
     };
 
     let configured: HashMap<_, _> = settings
@@ -70,7 +51,7 @@ fn pr_history_candidates(settings: &AzureDevOpsSettings) -> Vec<Candidate> {
             )
         })
         .collect();
-    rows.filter_map(Result::ok)
+    rows.into_iter()
         .filter_map(|row| {
             let (aliases, priority) = configured
                 .get(&project_key(&row.organization, &row.project))?
@@ -88,8 +69,8 @@ fn pr_history_candidates(settings: &AzureDevOpsSettings) -> Vec<Candidate> {
                 aliases,
                 priority,
                 is_mine: row.is_mine,
-                is_author: false,
-                is_reviewer: false,
+                is_author: row.is_author,
+                is_reviewer: row.is_reviewer,
                 needs_my_review: false,
                 waiting_for_others: false,
                 is_draft: false,
@@ -97,6 +78,49 @@ fn pr_history_candidates(settings: &AzureDevOpsSettings) -> Vec<Candidate> {
                 is_stale: false,
             })
         })
+        .collect()
+}
+
+/// PR 履歴行を読む。未移行の読み取り専用 DB で `is_author` / `is_reviewer`
+/// 列がまだ無い場合は、0 (false) 扱いの旧クエリへフォールバックする。
+fn read_pr_history_rows(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<CachedRow>> {
+    let map_row = |row: &rusqlite::Row<'_>, with_roles: bool| {
+        Ok(CachedRow {
+            organization: row.get(0)?,
+            project: row.get(1)?,
+            kind: row.get(2)?,
+            item_id: row.get(3)?,
+            status: row.get(4)?,
+            name: row.get(5)?,
+            detail: row.get(6)?,
+            url: row.get(7)?,
+            is_mine: row.get::<_, i64>(8)? != 0,
+            is_author: with_roles && row.get::<_, i64>(9)? != 0,
+            is_reviewer: with_roles && row.get::<_, i64>(10)? != 0,
+            source_branch: None,
+            // Completed/Abandoned の履歴だけを持つテーブルなので、
+            // Active 前提の導出フラグはすべて false で正しい。
+            is_draft: false,
+            needs_my_review: false,
+            waiting_for_others: false,
+            ready_to_complete: false,
+            is_stale: false,
+        })
+    };
+    if let Ok(mut statement) = connection.prepare(
+        "SELECT organization, project, kind, item_id, status, name, detail, url, is_mine, is_author, is_reviewer
+         FROM candidates WHERE kind = 'pr'",
+    ) {
+        return statement
+            .query_map([], |row| map_row(row, true))?
+            .collect();
+    }
+    let mut statement = connection.prepare(
+        "SELECT organization, project, kind, item_id, status, name, detail, url, is_mine
+         FROM candidates WHERE kind = 'pr'",
+    )?;
+    statement
+        .query_map([], |row| map_row(row, false))?
         .collect()
 }
 

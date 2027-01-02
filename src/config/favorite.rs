@@ -1,11 +1,101 @@
 //! Quick Launch から登録する項目だけを現在の設定ファイルへ追記する。
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Config, Item, parse_json, write_atomic, write_lock::ConfigWriteLock};
+use super::{Config, Item, expand, parse_json, write_atomic, write_lock::ConfigWriteLock};
+
+#[derive(PartialEq, Eq)]
+pub(super) enum FavoriteKey {
+    Path(String, bool),
+    Shell(String),
+}
+
+pub(super) fn favorite_item_key(
+    item: &Item,
+    variables: &BTreeMap<String, String>,
+) -> Option<FavoriteKey> {
+    match item {
+        Item::Folder { path, .. } | Item::File { path, .. } => {
+            let (norm, expanded) = favorite_path_key(path, variables);
+            Some(FavoriteKey::Path(norm, expanded))
+        }
+        Item::Shell { target, .. } => Some(FavoriteKey::Shell(normalize_shell_target(target))),
+        _ => None,
+    }
+}
+
+fn normalize_shell_target(target: &str) -> String {
+    let trimmed = target.trim_start();
+    if trimmed
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("shell:"))
+    {
+        trimmed.to_lowercase()
+    } else if let Some(url) = crate::quick_launch::normalize_url_key(trimmed) {
+        url
+    } else {
+        normalize_favorite_path(trimmed)
+    }
+}
+
+pub(super) fn favorite_path_key(
+    path: &str,
+    variables: &BTreeMap<String, String>,
+) -> (String, bool) {
+    // 展開できなかった古い項目で、同じ実パスの登録を妨げない。
+    let expanded = expand(path, variables);
+    (
+        normalize_favorite_path(expanded.as_deref().unwrap_or(path)),
+        expanded.is_some(),
+    )
+}
+
+/// 区切り文字を `\` に揃え、ルート (`C:\` や `\\server\share\`) 以外の末尾区切りを落とす。
+fn normalize_favorite_path(path: &str) -> String {
+    let mut normalized = path.replace('/', "\\").to_lowercase();
+    let min_len = root_prefix_len(&normalized);
+    while normalized.len() > min_len && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    normalized
+}
+
+fn root_prefix_len(lower_backslash: &str) -> usize {
+    let bytes = lower_backslash.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        return 3;
+    }
+    if let Some(rest) = lower_backslash.strip_prefix("\\\\") {
+        let mut parts = rest.splitn(3, '\\');
+        if let (Some(server), Some(share)) = (parts.next(), parts.next())
+            && !server.is_empty()
+            && !share.is_empty()
+        {
+            let share_end = 2 + server.len() + 1 + share.len();
+            return if bytes.get(share_end) == Some(&b'\\') {
+                share_end + 1
+            } else {
+                share_end
+            };
+        }
+    }
+    1
+}
+
+pub(super) fn contains_path(
+    items: &[Item],
+    key: &FavoriteKey,
+    variables: &BTreeMap<String, String>,
+) -> bool {
+    items.iter().any(|item| match item {
+        Item::Submenu { items, .. } => contains_path(items, key, variables),
+        _ => favorite_item_key(item, variables).as_ref() == Some(key),
+    })
+}
 
 pub(crate) fn save_favorite(path: &Path, item: Item) -> io::Result<Option<Config>> {
     let _write = ConfigWriteLock::acquire(path)?;

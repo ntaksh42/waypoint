@@ -6,11 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, FindWindowExW, PostMessageW, SMTO_ABORTIFHUNG,
@@ -243,13 +243,98 @@ pub(crate) fn set_native_host_registry(
     result.ok().map_err(std::io::Error::other)
 }
 
-/// タブの接続元の Native Messaging host に前面化要求を送る。
-///
-/// 接続元を送らない旧 host の候補は、従来どおり全 host に送る。要求に含めた
-/// ブラウザ種別で対象外の拡張は無視する。`WM_COPYDATA` は同期送信なので
-/// ペイロードの寿命は呼び出し中だけでよい。停止した host が残っていても
-/// 実行操作を固めないよう、各 host への送信は 100ms で打ち切る。
+/// Native Messaging host の登録と manifest を、現在のインストール所有分だけ削除する。
+/// `%LOCALAPPDATA%\waypoint\browser-tabs` は空の場合のみ削除し、`%APPDATA%\waypoint` は触らない。
+pub fn unregister_native_host() -> std::io::Result<()> {
+    let host_exe = std::env::current_exe()?
+        .parent()
+        .map(|dir| dir.join("waypoint-tab-host.exe"))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "waypoint-tab-host.exe")
+        })?;
+    let manifest_dir = native_host_manifest_dir()?;
+    unregister_native_host_at(
+        &[CHROME_NATIVE_HOST_KEY, EDGE_NATIVE_HOST_KEY],
+        &host_exe,
+        &manifest_dir,
+    );
+    Ok(())
+}
+
+/// 指定したキー群の manifest の `"path"` が `expected_host_exe` を指す場合のみ削除する。
+pub(crate) fn unregister_native_host_at(
+    key_paths: &[PCWSTR],
+    expected_host_exe: &Path,
+    manifest_dir: &Path,
+) {
+    let mut owned_keys = Vec::new();
+    let mut owned_manifests = Vec::new();
+    for &key_path in key_paths {
+        let Some(manifest_path) = read_default_registry_string(key_path) else {
+            continue;
+        };
+        let manifest_path = PathBuf::from(manifest_path);
+        let Ok(bytes) = std::fs::read(&manifest_path) else {
+            continue;
+        };
+        if !manifest_targets_host_exe(&bytes, expected_host_exe) {
+            continue;
+        }
+        owned_keys.push(key_path);
+        if !owned_manifests.contains(&manifest_path) {
+            owned_manifests.push(manifest_path);
+        }
+    }
+    for key_path in owned_keys {
+        let _ = delete_registry_key(key_path);
+    }
+    for manifest_path in owned_manifests {
+        let _ = std::fs::remove_file(&manifest_path);
+    }
+    let _ = std::fs::remove_dir(manifest_dir);
+}
+
+fn manifest_targets_host_exe(manifest_bytes: &[u8], expected_host_exe: &Path) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(manifest_bytes) else {
+        return false;
+    };
+    value
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|p| p.to_lowercase() == expected_host_exe.to_string_lossy().to_lowercase())
+}
+
+fn read_default_registry_string(key_path: PCWSTR) -> Option<String> {
+    let mut key = HKEY::default();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_path, None, KEY_READ, &mut key) };
+    if rc.is_err() {
+        return None;
+    }
+    let value = crate::autostart::read_reg_sz(key, PCWSTR::null());
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    value
+}
+
+fn delete_registry_key(key_path: PCWSTR) -> std::io::Result<()> {
+    let rc = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key_path) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        rc.ok().map_err(std::io::Error::other)
+    }
+}
+
+/// 接続元が検証済みの Native Messaging host にだけ前面化要求を送る。
+/// 接続元が不明または無効なら `false` を返し、呼び出し側の URL フォールバックを生かす。
 pub fn request_focus(target: &TabTarget) -> bool {
+    let Some(source) = target.source else {
+        return false;
+    };
+    if !source.is_current() {
+        return false;
+    }
     let Ok(payload) = serde_json::to_vec(&FocusRequest::from(target)) else {
         return false;
     };
@@ -263,25 +348,7 @@ pub fn request_focus(target: &TabTarget) -> bool {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    if let Some(source) = target.source {
-        return source.is_current() && send_focus(HWND(source.hwnd as *mut _), &copy_data);
-    }
-    if target.focus_only {
-        return false;
-    }
-    let mut previous = None;
-    let mut sent = false;
-    loop {
-        let Ok(host) = (unsafe { FindWindowExW(None, previous, HOST_WINDOW_CLASS, None) }) else {
-            break;
-        };
-        if host.0.is_null() {
-            break;
-        }
-        sent |= send_focus(host, &copy_data);
-        previous = Some(host);
-    }
-    sent
+    send_focus(HWND(source.hwnd as *mut _), &copy_data)
 }
 
 fn send_focus(host: HWND, copy_data: &COPYDATASTRUCT) -> bool {
@@ -331,73 +398,5 @@ fn post_to_hosts(message: u32) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_requests_with_a_known_browser_connection_can_follow_a_moved_tab() {
-        let mut target = TabTarget {
-            browser: Browser::Edge,
-            tab_id: 7,
-            window_id: 9,
-            url: "https://example.test/".into(),
-            source: None,
-            focus_only: false,
-        };
-        let broadcast = serde_json::to_value(FocusRequest::from(&target)).unwrap();
-        assert_eq!(broadcast["focusOnly"], false);
-
-        target.source = Some(crate::window_instance::WindowInstance { hwnd: 1, cookie: 2 });
-        let directed = serde_json::to_value(FocusRequest::from(&target)).unwrap();
-        assert_eq!(directed["focusOnly"], true);
-        assert_eq!(directed["tabId"], 7);
-        assert_eq!(directed["windowId"], 9);
-    }
-
-    #[test]
-    fn parses_a_tab_snapshot_without_persisting_extra_fields() {
-        let json = br#"{
-            "type":"tabs", "browser":"chrome", "tabs":[
-                {"id":7,"windowId":3,"title":"Waypoint","url":"https://example.test/","favIconUrl":"https://example.test/icon"}
-            ]
-        }"#;
-        let (browser, tabs) = parse_snapshot(json).unwrap();
-        assert_eq!(browser, Browser::Chrome);
-        assert_eq!(tabs[0].title, "Waypoint");
-        assert_eq!(tabs[0].url, "https://example.test/");
-    }
-
-    #[test]
-    fn rejects_non_tab_messages_and_invalid_tab_ids() {
-        assert!(parse_snapshot(br#"{"type":"focus","browser":"edge","tabs":[]}"#).is_none());
-        let (_, tabs) =
-            parse_snapshot(br#"{"type":"tabs","browser":"edge","tabs":[{"id":-1,"windowId":1}]}"#)
-                .unwrap();
-        assert!(tabs.is_empty());
-    }
-
-    #[test]
-    fn rejects_an_oversized_snapshot_before_json_parsing() {
-        assert!(parse_snapshot(&vec![b' '; MAX_SNAPSHOT_BYTES + 1]).is_none());
-    }
-
-    #[test]
-    fn native_host_manifest_limits_access_to_the_bundled_extension() {
-        let manifest = native_host_manifest(Path::new(r"C:\waypoint-tab-host.exe"));
-        let json: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
-        assert_eq!(json["name"], NATIVE_HOST_NAME);
-        assert_eq!(json["path"], r"C:\waypoint-tab-host.exe");
-        assert_eq!(
-            json["allowed_origins"],
-            serde_json::json!([format!("chrome-extension://{EXTENSION_ID}/")])
-        );
-    }
-
-    #[test]
-    fn setup_guide_is_bundled_next_to_the_extension() {
-        assert_eq!(
-            setup_guide_path(Path::new(r"C:\Program Files\waypoint\waypoint.exe")),
-            PathBuf::from(r"C:\Program Files\waypoint\browser-tabs\setup.html")
-        );
-    }
-}
+#[path = "browser_tabs_test.rs"]
+mod tests;

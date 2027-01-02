@@ -81,18 +81,7 @@ fn fetch_work_items_for_shared_cache(
         encode_segment(&project.organization),
         encode_segment(&project.project)
     );
-    let query = post_json(
-        client,
-        &format!("{base}/_apis/wit/wiql?api-version={API_VERSION}&$top={RECENT_WORK_ITEM_LIMIT}"),
-        pat,
-        &json!({ "query": recent_work_items_wiql(project) }),
-    )?;
-    let ids: Vec<i64> = query["workItems"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| json_i64(&item["id"]))
-        .collect();
+    let ids = fetch_recent_work_item_ids(client, &base, project, pat, RECENT_WORK_ITEM_LIMIT)?;
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -194,11 +183,13 @@ pub(crate) fn fetch_work_items(
     Ok(work_item_candidates(project, &value, me.as_deref()))
 }
 
+const CLOSED_WORK_ITEM_STATES: &str = "'Closed', 'Done', 'Removed'";
+
 /// Area / Iteration の関心パスが設定されていれば `UNDER` 条件で WIQL を絞り込む。
 /// 同じ種類のパスは OR、Area と Iteration の間は AND で結ぶ。どちらも空なら
 /// プロジェクト全体を対象にする。WIQL は URL にプロジェクトを入れても組織全体を
 /// 検索するので、`[System.TeamProject]` の条件は常に付ける。
-fn recent_work_items_wiql(project: &AzureDevOpsProject) -> String {
+fn work_item_scope_clauses(project: &AzureDevOpsProject) -> Vec<String> {
     let mut clauses = vec![team_project_clause(&project.project)];
     if !project.interest_areas.is_empty() {
         let areas = project
@@ -218,10 +209,86 @@ fn recent_work_items_wiql(project: &AzureDevOpsProject) -> String {
             .join(" OR ");
         clauses.push(format!("({iterations})"));
     }
+    clauses
+}
+
+/// Active 等、未完了の Work Item を取得する WIQL。
+/// 完了済み項目で `$top=800` の枠を食い潰して Active 項目が落ちるのを防ぐ。
+fn open_work_items_wiql(project: &AzureDevOpsProject) -> String {
+    let mut clauses = work_item_scope_clauses(project);
+    clauses.push(format!("[System.State] NOT IN ({CLOSED_WORK_ITEM_STATES})"));
     format!(
         "SELECT [System.Id] FROM WorkItems WHERE {} ORDER BY [System.ChangedDate] DESC",
         clauses.join(" AND ")
     )
+}
+
+/// Closed / Done / Removed の Work Item を残り枠だけ補完取得する WIQL。
+fn closed_work_items_wiql(project: &AzureDevOpsProject) -> String {
+    let mut clauses = work_item_scope_clauses(project);
+    clauses.push(format!("[System.State] IN ({CLOSED_WORK_ITEM_STATES})"));
+    format!(
+        "SELECT [System.Id] FROM WorkItems WHERE {} ORDER BY [System.ChangedDate] DESC",
+        clauses.join(" AND ")
+    )
+}
+
+/// 未完了を優先して上限まで ID を集め、枠が残った場合だけ完了済みで補う。
+fn fetch_recent_work_item_ids(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    project: &AzureDevOpsProject,
+    pat: &str,
+    limit: usize,
+) -> Result<Vec<i64>, String> {
+    fetch_recent_work_item_ids_with(project, limit, |wiql, top| {
+        let query = post_json(
+            client,
+            &format!("{base}/_apis/wit/wiql?api-version={API_VERSION}&$top={top}"),
+            pat,
+            &json!({ "query": wiql }),
+        )?;
+        Ok(query["workItems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| json_i64(&item["id"]))
+            .collect())
+    })
+}
+
+fn fetch_recent_work_item_ids_with(
+    project: &AzureDevOpsProject,
+    limit: usize,
+    mut query_ids: impl FnMut(&str, usize) -> Result<Vec<i64>, String>,
+) -> Result<Vec<i64>, String> {
+    let mut ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in query_ids(&open_work_items_wiql(project), limit)? {
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    }
+    if ids.len() < limit {
+        let remaining = limit - ids.len();
+        match query_ids(&closed_work_items_wiql(project), remaining) {
+            Ok(closed_ids) => {
+                for id in closed_ids {
+                    if seen.insert(id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            Err(error) if !ids.is_empty() => {
+                crate::panic_log::record(&format!(
+                    "Azure DevOps closed work items WIQL failed for {}/{}: {error}",
+                    project.organization, project.project
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(ids)
 }
 
 /// ID 完全一致の WIQL。ID は組織内で一意なので、他プロジェクトの項目を
@@ -274,11 +341,21 @@ fn fetch_work_items_by_wiql(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    fetch_work_item_candidates_by_ids(client, &base, project, pat, &ids)
+}
+
+fn fetch_work_item_candidates_by_ids(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    project: &AzureDevOpsProject,
+    pat: &str,
+    ids: &[i64],
+) -> Result<Vec<Candidate>, String> {
     let values = fetch_work_item_fields(
         client,
-        &base,
+        base,
         pat,
-        &ids,
+        ids,
         &[
             "System.Id",
             "System.Title",
@@ -295,19 +372,22 @@ fn fetch_work_items_by_wiql(
     ))
 }
 
-/// 空の `az wit` 用に、最近更新された Work Item を WIQL で絞って取得する。
+/// 空の `az wit` 用に、最近更新された Work Item を未完了優先の WIQL で取得する。
 pub(crate) fn fetch_recent_work_items(
     client: &reqwest::blocking::Client,
     project: &AzureDevOpsProject,
     pat: &str,
 ) -> Result<Vec<Candidate>, String> {
-    fetch_work_items_by_wiql(
-        client,
-        project,
-        pat,
-        &recent_work_items_wiql(project),
-        Some(RECENT_WORK_ITEM_LIMIT),
-    )
+    let base = format!(
+        "https://dev.azure.com/{}/{}",
+        encode_segment(&project.organization),
+        encode_segment(&project.project)
+    );
+    let ids = fetch_recent_work_item_ids(client, &base, project, pat, RECENT_WORK_ITEM_LIMIT)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    fetch_work_item_candidates_by_ids(client, &base, project, pat, &ids)
 }
 
 /// Azure DevOps のアカウント単位「最近の作業」API を使う。WIQL REST API では
@@ -410,81 +490,5 @@ fn date_from_unix_days(days: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn project(interest_areas: Vec<String>) -> AzureDevOpsProject {
-        AzureDevOpsProject {
-            organization: "org".to_string(),
-            project: "project".to_string(),
-            aliases: Vec::new(),
-            priority: 0,
-            include_pull_requests: true,
-            include_pipelines: true,
-            include_work_items: true,
-            interest_areas,
-            interest_iterations: Vec::new(),
-            interest_repositories: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn recent_work_items_wiql_is_limited_to_the_project_without_interest_areas() {
-        let wiql = recent_work_items_wiql(&project(Vec::new()));
-        assert_eq!(
-            wiql,
-            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = 'project' ORDER BY [System.ChangedDate] DESC"
-        );
-    }
-
-    #[test]
-    fn recent_work_items_wiql_filters_by_interest_areas() {
-        let wiql = recent_work_items_wiql(&project(vec![
-            "Waypoint\\Launcher".to_string(),
-            "Waypoint\\Search".to_string(),
-        ]));
-        assert!(wiql.contains("[System.AreaPath] UNDER 'Waypoint\\Launcher'"));
-        assert!(wiql.contains("[System.AreaPath] UNDER 'Waypoint\\Search'"));
-        assert!(wiql.contains(" OR "));
-    }
-
-    #[test]
-    fn work_item_id_wiql_matches_the_id_exactly_within_the_project() {
-        assert_eq!(
-            work_item_id_wiql(&project(Vec::new()), "12345"),
-            "SELECT [System.Id] FROM WorkItems WHERE [System.Id] = 12345 AND [System.TeamProject] = 'project'"
-        );
-    }
-
-    #[test]
-    fn wiql_escape_doubles_single_quotes() {
-        assert_eq!(wiql_escape("O'Brien\\Team"), "O''Brien\\Team");
-    }
-
-    #[test]
-    fn recent_activity_cutoff_uses_iso_dates() {
-        assert_eq!(date_from_unix_days(0), "1970-01-01");
-        assert_eq!(date_from_unix_days(20_147), "2025-02-28");
-    }
-
-    #[test]
-    fn recent_work_items_wiql_filters_by_interest_iterations() {
-        let mut project = project(Vec::new());
-        project.interest_iterations = vec!["Waypoint\\Sprint 1".to_string()];
-        let wiql = recent_work_items_wiql(&project);
-        assert!(wiql.contains("[System.IterationPath] UNDER 'Waypoint\\Sprint 1'"));
-    }
-
-    #[test]
-    fn recent_activity_ids_accepts_the_rest_collection_shape_and_applies_the_window() {
-        let activity = json!({ "value": [
-            { "id": 1, "teamProject": "Waypoint", "activityDate": "2026-06-11T00:00:00Z" },
-            { "id": 2, "teamProject": "Other", "activityDate": "2026-06-11T00:00:00Z" },
-            { "id": 3, "teamProject": "Waypoint", "activityDate": "2026-06-09T23:59:59Z" }
-        ]});
-        assert_eq!(
-            recent_activity_ids(&activity, "waypoint", "2026-06-10"),
-            [1]
-        );
-    }
-}
+#[path = "work_items_test.rs"]
+mod tests;

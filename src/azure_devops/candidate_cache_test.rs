@@ -189,3 +189,49 @@ fn missing_web_url_falls_back_for_prs_and_work_items_and_matches_guids_case_inse
         "https://dev.azure.com/org/proj/_workitems/edit/42"
     );
 }
+
+#[test]
+fn pr_history_candidates_restore_author_and_reviewer_flags() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    super::super::cache::init_schema(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO candidates
+            (organization, project, kind, item_id, status, name, detail, url, is_mine, is_author, is_reviewer)
+         VALUES
+            ('org', 'proj', 'pr', '10', 'completed', 'PR 10: Authored', '', 'https://dev.azure.com/org/proj/_git/app/pullrequest/10', 1, 1, 0),
+            ('org', 'proj', 'pr', '11', 'abandoned', 'PR 11: Reviewed', '', 'https://dev.azure.com/org/proj/_git/app/pullrequest/11', 1, 0, 1),
+            ('org', 'proj', 'pr', '12', 'completed', 'PR 12: Both', '', 'https://dev.azure.com/org/proj/_git/app/pullrequest/12', 1, 1, 1);",
+    )
+    .unwrap();
+
+    let prs = pr_history_candidates_from_conn(&conn, &test_settings());
+    assert_eq!(prs.len(), 3);
+    let authored = prs.iter().find(|pr| pr.name.starts_with("PR 10:")).unwrap();
+    let reviewed = prs.iter().find(|pr| pr.name.starts_with("PR 11:")).unwrap();
+    let both = prs.iter().find(|pr| pr.name.starts_with("PR 12:")).unwrap();
+    assert!(authored.is_mine && authored.is_author && !authored.is_reviewer);
+    assert!(reviewed.is_mine && !reviewed.is_author && reviewed.is_reviewer);
+    assert!(both.is_mine && both.is_author && both.is_reviewer);
+}
+
+#[test]
+fn pr_history_candidates_fall_back_gracefully_on_unmigrated_schema() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE candidates (
+            organization TEXT NOT NULL, project TEXT NOT NULL, kind TEXT NOT NULL,
+            item_id TEXT NOT NULL, status TEXT NOT NULL, name TEXT NOT NULL,
+            detail TEXT NOT NULL, url TEXT NOT NULL, is_mine INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (organization, project, kind, item_id)
+        );
+        INSERT INTO candidates VALUES
+            ('org', 'proj', 'pr', '20', 'completed', 'PR 20: Legacy', '', 'https://dev.azure.com/org/proj/_git/app/pullrequest/20', 1);",
+    )
+    .unwrap();
+
+    let prs = pr_history_candidates_from_conn(&conn, &test_settings());
+    assert_eq!(prs.len(), 1);
+    assert!(prs[0].is_mine);
+    assert!(!prs[0].is_author);
+    assert!(!prs[0].is_reviewer);
+}

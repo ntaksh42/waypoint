@@ -391,7 +391,7 @@ fn load_at_returns_failed_on_non_not_found_metadata_error() {
 #[test]
 fn favorite_path_key_normalizes_separators_and_trailing_slashes() {
     let vars = std::collections::BTreeMap::new();
-    let key = |p| super::favorite_path_key(p, &vars);
+    let key = |p| super::favorite::favorite_path_key(p, &vars);
 
     assert_eq!(key(r"C:\Work\"), key("c:/work"));
     assert_eq!(key(r"C:\Work\\"), key(r"C:\work"));
@@ -406,4 +406,41 @@ fn favorite_path_key_normalizes_separators_and_trailing_slashes() {
         (r"\\server\share\".to_string(), true)
     );
     assert_eq!(key(r"\\server\share\dir\"), key("//SERVER/SHARE/dir"));
+}
+
+#[test]
+fn save_at_fails_and_leaves_config_untouched_when_shared_json_cannot_be_replaced() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let dir = std::env::temp_dir().join(format!("waypoint-save-shared-fail-{id:x}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    let shared = dir.join("shared.json");
+    let original = r#"{"items":[]}"#;
+    std::fs::write(&path, original).unwrap();
+    // shared.json をディレクトリにして置換失敗を起こす。
+    std::fs::create_dir(&shared).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.settings.prune_missing_items = false;
+    let err = super::save_at(&path, &cfg, false);
+    let actual = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert!(err.is_err());
+    assert_eq!(actual, original);
+}
+
+#[test]
+fn favorites_deduplicate_shell_targets_and_preserve_url_path_case() {
+    let shell = |name: &str, target: &str| crate::config::Item::Shell {
+        name: name.to_string(),
+        target: target.to_string(),
+    };
+    let mut cfg = Config::default();
+    assert!(cfg.add_item_if_new(shell("This PC", "shell:MyComputerFolder")));
+    assert!(!cfg.add_item_if_new(shell("Dup", "  SHELL:mycomputerfolder")));
+    assert!(cfg.add_item_if_new(shell("Upper", "https://example.com/Repo?Key=A")));
+    assert!(!cfg.add_item_if_new(shell("SameHost", "HTTPS://EXAMPLE.COM/Repo?Key=A")));
+    assert!(cfg.add_item_if_new(shell("Lower", "https://example.com/repo?Key=a")));
+    assert_eq!(cfg.items.len(), 3);
 }

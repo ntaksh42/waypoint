@@ -357,9 +357,8 @@ pub(super) fn add_selected_to_favorites() {
     let Some(entry) = selected_entry() else {
         return;
     };
-    if entry.to_item().is_none() {
-        // ウィンドウ / URL 候補は登録対象外。無音で無視する
-        // (FocusWindow・OpenUrl は config へ永続化できないため)
+    if super::operations::is_shell_target(&entry.path) || entry.to_item().is_none() {
+        // shell: やウィンドウ / URL 候補は UI 案内と揃えて登録対象外にする
         return;
     }
     let owner = STATE.with(|state| {

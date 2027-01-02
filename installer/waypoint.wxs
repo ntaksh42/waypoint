@@ -163,6 +163,13 @@
                   ExeCommand="--enable-autostart-once"
                   Return="ignore"
                   Execute="deferred" />
+    <!-- アンインストール時 (メジャーアップグレード除く) に所有分の自動起動・Native Messaging 登録を外す。 -->
+    <CustomAction Id="CleanupOnUninstall"
+                  FileRef="WaypointExe"
+                  ExeCommand="--cleanup-on-uninstall"
+                  Return="ignore"
+                  Execute="deferred"
+                  Impersonate="yes" />
     <!-- 初回の対話的インストール後だけ、拡張導入のローカル案内を開く。 -->
     <CustomAction Id="OpenTabSetupGuide"
                   FileRef="WaypointExe"
@@ -174,6 +181,8 @@
     <InstallExecuteSequence>
       <Custom Action="EnableAutostartOnInstall" After="InstallFiles"
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="CleanupOnUninstall" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="OpenTabSetupGuide" After="InstallFinalize"
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND UILevel &gt;= 3" />
     </InstallExecuteSequence>
