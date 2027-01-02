@@ -28,29 +28,47 @@ public partial class MainWindow
     ];
 
     private readonly ObservableCollection<ListSectionItem> _listSections = [];
+    // 将来のバージョンが追加した未知の区分キーをラウンドトリップで保持する。
+    private readonly List<string> _unknownListSections = [];
+
+    internal static (List<(string Key, bool Visible)> KnownSections, List<string> UnknownEntries) ResolveListSections(JsonArray? saved)
+    {
+        var known = new List<(string Key, bool Visible)>();
+        var unknown = new List<string>();
+        if (saved is not null)
+        {
+            foreach (var node in saved)
+            {
+                if (node is not JsonValue value || !value.TryGetValue<string>(out var key)) continue;
+                if (DefaultListSections.Any(s => s.Key == key))
+                {
+                    if (known.All(s => s.Key != key)) known.Add((key, true));
+                }
+                else if (!unknown.Contains(key))
+                {
+                    unknown.Add(key);
+                }
+            }
+        }
+        // 保存に無い区分は非表示で末尾へ (未保存なら全部表示)
+        foreach (var (key, _) in DefaultListSections)
+        {
+            if (known.All(s => s.Key != key)) known.Add((key, saved is null));
+        }
+        return (known, unknown);
+    }
 
     private void LoadListSections(JsonObject quick)
     {
         ListSectionOrder.ItemsSource = _listSections;
         _listSections.Clear();
-        var saved = quick["listSections"] as JsonArray;
-        if (saved is not null)
+        _unknownListSections.Clear();
+        var (knownSections, unknownEntries) = ResolveListSections(quick["listSections"] as JsonArray);
+        foreach (var (key, visible) in knownSections)
         {
-            foreach (var node in saved)
-            {
-                if (node is JsonValue value && value.TryGetValue<string>(out var key)
-                    && DefaultListSections.Any(s => s.Key == key)
-                    && _listSections.All(s => s.Key != key))
-                {
-                    _listSections.Add(new(key, DefaultListSections.First(s => s.Key == key).Label, true));
-                }
-            }
+            _listSections.Add(new(key, DefaultListSections.First(s => s.Key == key).Label, visible));
         }
-        // 保存に無い区分は非表示で末尾へ (未保存なら全部表示)
-        foreach (var (key, label) in DefaultListSections)
-        {
-            if (_listSections.All(s => s.Key != key)) _listSections.Add(new(key, label, saved is null));
-        }
+        _unknownListSections.AddRange(unknownEntries);
         ListSectionOrder.SelectedIndex = 0;
         UpdateListSectionControls();
     }
@@ -59,6 +77,7 @@ public partial class MainWindow
     {
         var order = new JsonArray();
         foreach (var section in _listSections.Where(s => s.Visible)) order.Add((JsonNode?)section.Key);
+        foreach (var key in _unknownListSections) order.Add((JsonNode?)key);
         quick["listSections"] = order;
     }
 

@@ -55,7 +55,8 @@ public sealed class MultiSelectWindow : Window
         var filter = _filter.Text.Trim();
         foreach (var choice in _choices.Where(choice => filter.Length == 0 || choice.Value.Contains(filter, StringComparison.OrdinalIgnoreCase)))
         {
-            var box = new CheckBox { Content = choice.Value, IsChecked = choice.Selected, Margin = new Thickness(Depth(choice.Value) * 16, 2, 0, 2) };
+            // TextBlock にしてリポジトリ名や Area パスの '_' がアクセスキーとして消えないようにする。
+            var box = new CheckBox { Content = new TextBlock { Text = choice.Value }, IsChecked = choice.Selected, Margin = new Thickness(Depth(choice.Value) * 16, 2, 0, 2) };
             box.Checked += (_, _) => choice.Selected = true;
             box.Unchecked += (_, _) => choice.Selected = false;
             _list.Children.Add(box);

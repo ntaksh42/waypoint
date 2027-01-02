@@ -208,8 +208,16 @@ public partial class MainWindow
         CommitAzureProject();
         var dialog = new Microsoft.Win32.SaveFileDialog { FileName = "azure-devops-projects.json", Filter = "JSON files (*.json)|*.json" };
         if (dialog.ShowDialog(this) != true) return;
-        File.WriteAllText(dialog.FileName, Array(AzureSettings(), "projects").ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        AzureConnectionStatus.Text = $"Exported {_azureProjects.Count} project(s).";
+        try
+        {
+            File.WriteAllText(dialog.FileName, Array(AzureSettings(), "projects").ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            AzureConnectionStatus.Text = $"Exported {_azureProjects.Count} project(s).";
+        }
+        catch (Exception error)
+        {
+            AzureConnectionStatus.Text = error.Message;
+            MessageBox.Show(this, error.Message, "Export Azure DevOps projects", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void ImportAzureProjects_Click(object sender, RoutedEventArgs e)

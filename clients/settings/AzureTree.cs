@@ -17,43 +17,49 @@ public partial class MainWindow
 
     private void RebuildAzureTree(object? preferSelect = null)
     {
-        var filter = AzureSearch.Text.Trim();
-        AzureProjectsTree.Items.Clear();
-        TreeViewItem? toSelect = null;
-        var groups = _azureProjects
-            .GroupBy(row => row.Organization, StringComparer.OrdinalIgnoreCase)
-            .Where(group => filter.Length == 0
-                || group.Key.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                || group.Any(row => row.Project.Contains(filter, StringComparison.OrdinalIgnoreCase)))
-            .OrderBy(group => group.Min(row => row.Priority));
-        foreach (var group in groups)
+        _rebuildingAzureTree = true;
+        try
         {
-            var count = group.Count();
-            // HasPat は Credential Manager への CredRead。ヘッダーの色・
-            // ツールチップ・読み上げ名で 3 回呼ぶと、検索欄の 1 打鍵ごとに
-            // 走る RebuildAzureTree が組織数 x 3 回の P/Invoke を抱える。
-            // 組織あたり 1 回だけ引いて使い回す。
-            var hasPat = HasPat(group.Key);
-            var orgItem = new TreeViewItem { Header = BuildOrgHeader(group.Key, count, filter, hasPat), Tag = group.Key, IsExpanded = true };
-            AutomationProperties.SetName(orgItem, $"{group.Key}, {count} project{(count == 1 ? "" : "s")}, {(hasPat ? "PAT connected" : "no PAT")}");
-            if (preferSelect is string organization && organization.Equals(group.Key, StringComparison.OrdinalIgnoreCase)) toSelect = orgItem;
-            foreach (var row in group.OrderBy(row => row.Priority))
+            var filter = AzureSearch.Text.Trim();
+            AzureProjectsTree.Items.Clear();
+            TreeViewItem? toSelect = null;
+            var groups = _azureProjects
+                .GroupBy(row => row.Organization, StringComparer.OrdinalIgnoreCase)
+                .Where(group => filter.Length == 0
+                    || group.Key.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    || group.Any(row => row.Project.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(group => group.Min(row => row.Priority));
+            foreach (var group in groups)
             {
-                var projectItem = new TreeViewItem { Header = BuildProjectHeader(row, filter), Tag = row };
-                AutomationProperties.SetName(projectItem, $"{row.Project}, priority {row.Priority}, " +
-                    $"pull requests {(row.IncludePullRequests ? "on" : "off")}, pipelines {(row.IncludePipelines ? "on" : "off")}, work items {(row.IncludeWorkItems ? "on" : "off")}");
-                if (preferSelect is AzureProjectRow selected && ReferenceEquals(selected, row)) toSelect = projectItem;
-                orgItem.Items.Add(projectItem);
+                var count = group.Count();
+                // HasPat は Credential Manager への CredRead。ヘッダーの色・
+                // ツールチップ・読み上げ名で 3 回呼ぶと、検索欄の 1 打鍵ごとに
+                // 走る RebuildAzureTree が組織数 x 3 回の P/Invoke を抱える。
+                // 組織あたり 1 回だけ引いて使い回す。
+                var hasPat = HasPat(group.Key);
+                var orgItem = new TreeViewItem { Header = BuildOrgHeader(group.Key, count, filter, hasPat), Tag = group.Key, IsExpanded = true };
+                AutomationProperties.SetName(orgItem, $"{group.Key}, {count} project{(count == 1 ? "" : "s")}, {(hasPat ? "PAT connected" : "no PAT")}");
+                if (preferSelect is string organization && organization.Equals(group.Key, StringComparison.OrdinalIgnoreCase)) toSelect = orgItem;
+                foreach (var row in group.OrderBy(row => row.Priority))
+                {
+                    var projectItem = new TreeViewItem { Header = BuildProjectHeader(row, filter), Tag = row };
+                    AutomationProperties.SetName(projectItem, $"{row.Project}, priority {row.Priority}, " +
+                        $"pull requests {(row.IncludePullRequests ? "on" : "off")}, pipelines {(row.IncludePipelines ? "on" : "off")}, work items {(row.IncludeWorkItems ? "on" : "off")}");
+                    if (preferSelect is AzureProjectRow selected && ReferenceEquals(selected, row)) toSelect = projectItem;
+                    orgItem.Items.Add(projectItem);
+                }
+                AzureProjectsTree.Items.Add(orgItem);
             }
-            AzureProjectsTree.Items.Add(orgItem);
+            if (toSelect is not null)
+            {
+                toSelect.IsSelected = true;
+            }
+            else ClearAzureDetailsPanel();
         }
-        if (toSelect is not null)
+        finally
         {
-            _rebuildingAzureTree = true;
-            toSelect.IsSelected = true;
             _rebuildingAzureTree = false;
         }
-        else ClearAzureDetailsPanel();
     }
 
     private static object BuildOrgHeader(string organization, int projectCount, string filter, bool hasPat)
@@ -144,9 +150,18 @@ public partial class MainWindow
     private void ClearAzureDetailsPanel()
     {
         _selectedAzureProject = null;
-        AzureDetailsPanel.IsEnabled = false;
-        AzureOrganization.Clear(); AzureProject.Clear(); AzureAliases.Clear(); AzurePriority.Clear();
-        AzureRepositories.Clear(); AzureAreas.Clear(); AzureIterations.Clear();
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            AzureDetailsPanel.IsEnabled = false;
+            AzureOrganization.Clear(); AzureProject.Clear(); AzureAliases.Clear(); AzurePriority.Clear();
+            AzureRepositories.Clear(); AzureAreas.Clear(); AzureIterations.Clear();
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
     }
 
     private void AzureTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)

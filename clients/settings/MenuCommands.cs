@@ -42,16 +42,14 @@ public partial class MainWindow
 
     private void SelectMenu(IReadOnlyList<int> path)
     {
-        var node = new MenuNode("Main", [], _store.Items);
-        AddSubmenus(node);
-        foreach (var index in path)
+        // グループフィルタで対象サブメニューが隠れている場合、誤った親を選ぶのを防ぐため解除する。
+        if (MenuFilter.Text.Length > 0 && FindTreeItem(MenuTree.Items, path) is null)
         {
-            node = node.Children.FirstOrDefault(child => child.Path.Count > 0 && child.Path[^1] == index) ?? node;
+            _rebuildingMenuTree = true;
+            try { MenuFilter.Clear(); }
+            finally { _rebuildingMenuTree = false; }
         }
-        _selectedMenu = node;
-        RebuildTree();
-        var treeItem = FindTreeItem(MenuTree.Items, path);
-        if (treeItem is not null) SelectTreeItem(treeItem);
+        RebuildTree(path, focus: true);
         RefreshItems();
     }
 
@@ -78,6 +76,7 @@ public partial class MainWindow
         if (_selectedMenu is null || _clipboard.Count == 0 || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         foreach (var item in _clipboard) _selectedMenu.Items.Add(item.DeepClone());
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 
@@ -90,19 +89,15 @@ public partial class MainWindow
         if (picker.ShowDialog() != true || picker.Selected is null) return;
         var target = picker.Selected.Path.ToList();
         if (target.SequenceEqual(_selectedMenu.Path) || IsInsideSelection(target, rows)) return;
+        // 削除前に移動先を解決して境界確認し、失敗時に項目を失わないようにする。
+        var destination = ItemsAt(_store.Items, target);
+        if (destination is null) return;
         var moving = rows.Select(row => row.Item.DeepClone()).ToList();
-        // 同じ親の後ろにあるサブメニューへ移す場合、削除でその添字がずれる。
-        if (target.Count > _selectedMenu.Path.Count && _selectedMenu.Path.SequenceEqual(target.Take(_selectedMenu.Path.Count)))
-        {
-            var level = _selectedMenu.Path.Count;
-            target[level] -= rows.Count(row => row.Index < target[level]);
-        }
         foreach (var row in rows.OrderByDescending(row => row.Index)) _selectedMenu.Items.RemoveAt(row.Index);
-        var destination = ItemsAt(target);
-        if (destination is not null) foreach (var item in moving) destination.Add(item);
+        foreach (var item in moving) destination.Add(item);
         Changed();
-        RefreshItems();
         RebuildTree();
+        RefreshItems();
     }
 
     private bool IsInsideSelection(IReadOnlyList<int> target, IReadOnlyList<ItemRow> rows)
@@ -112,11 +107,12 @@ public partial class MainWindow
         return rows.Any(row => row.Index == target[_selectedMenu.Path.Count]);
     }
 
-    private JsonArray? ItemsAt(IReadOnlyList<int> path)
+    internal static JsonArray? ItemsAt(JsonArray root, IReadOnlyList<int> path)
     {
-        JsonArray items = _store.Items;
+        JsonArray items = root;
         foreach (var index in path)
         {
+            if (index < 0 || index >= items.Count) return null;
             if (items[index] is not JsonObject item || Text(item, "type") != "submenu") return null;
             items = Array(item, "items");
         }
@@ -128,8 +124,8 @@ public partial class MainWindow
         if (_selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         _selectedMenu.Items.Add(MySpecialFolders());
         Changed();
-        RefreshItems();
         RebuildTree();
+        RefreshItems();
     }
 
     private static JsonObject MySpecialFolders() => JsonNode.Parse("""
@@ -143,8 +139,8 @@ public partial class MainWindow
         if (dialog.ShowDialog() != true || dialog.ResultItem is null) return;
         _selectedMenu.Items.Add(dialog.ResultItem);
         Changed();
-        RefreshItems();
         RebuildTree();
+        RefreshItems();
     }
 
     private void ItemsGrid_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -175,8 +171,8 @@ public partial class MainWindow
         if (dialog.ShowDialog() != true || dialog.ResultChildren is not { Count: > 0 } children) return;
         ConvertFolderToSubmenu(row.Item, children);
         Changed();
-        RefreshItems();
         RebuildTree();
+        RefreshItems();
     }
 
     internal static void ConvertFolderToSubmenu(JsonObject folder, IReadOnlyList<JsonObject> children)
@@ -212,15 +208,18 @@ public partial class MainWindow
         if (target > source.Index) target--;
         _selectedMenu.Items.Insert(target, item);
         Changed();
+        RebuildTree();
         RefreshItems();
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (Keyboard.FocusedElement is TextBox or PasswordBox && e.Key != Key.Escape) return;
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F) { RootTabs.SelectedIndex = 0; ItemSearch.Focus(); e.Handled = true; }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A
-            && RootTabs.SelectedIndex == 0 && string.IsNullOrWhiteSpace(ItemSearch.Text))
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F) { RootTabs.SelectedIndex = 0; ItemSearch.Focus(); e.Handled = true; return; }
+        // Favorites タブ以外の操作を横取りしないようにする。
+        if (RootTabs.SelectedIndex != 0) return;
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A
+            && string.IsNullOrWhiteSpace(ItemSearch.Text))
         {
             ItemsGrid.SelectAll();
             e.Handled = true;
