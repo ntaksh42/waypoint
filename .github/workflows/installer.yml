@@ -10,6 +10,10 @@ on:
     paths:
       - 'installer/**'
       - 'clients/settings/**'
+      - 'clients/bookmarks/**'
+      - 'clients/browser_tabs/**'
+      - 'help/**'
+      - 'build.rs'
       - 'Cargo.toml'
       - '.github/workflows/installer.yml'
   workflow_dispatch:

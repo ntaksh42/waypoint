@@ -13,8 +13,8 @@ use crate::shell;
 use crate::trigger;
 
 use super::actions::{
-    add_entry_to_favorites, handle_dynamic_refreshed, open_settings, refresh_dynamic,
-    show_quick_launch, show_tray_menu,
+    add_entry_to_favorites, handle_dynamic_refreshed, open_settings, refresh_azure_status_async,
+    refresh_dynamic, show_quick_launch, show_tray_menu,
 };
 use super::{
     AZURE_FULL_REFRESH_TIMER_ID, WM_AZURE_DEVOPS_REFRESHED, WM_DYNAMIC_REFRESHED,
@@ -44,6 +44,11 @@ pub(crate) extern "system" fn wnd_proc(
 }
 
 fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_created = super::taskbar_created_msg();
+    if taskbar_created != 0 && msg == taskbar_created {
+        let _ = super::show_icon(hwnd);
+        return LRESULT(0);
+    }
     match msg {
         WM_TRAY => {
             let event = (lparam.0 as u32) & 0xffff;
@@ -217,6 +222,7 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     refresh_azure_devops(hwnd);
                 }
             }
+            refresh_azure_status_async();
             LRESULT(0)
         }
         WM_DYNAMIC_REFRESHED => {
@@ -239,8 +245,11 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             super::prune::apply_missing(hwnd);
             LRESULT(0)
         }
-        WM_COPYDATA if lparam.0 != 0 => {
-            unsafe {
+        WM_COPYDATA => {
+            if lparam.0 == 0 {
+                return LRESULT(0);
+            }
+            let handled = unsafe {
                 let copy_data =
                     &*(lparam.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
                 if copy_data.dwData == crate::browser_tabs::SNAPSHOT_COPYDATA
@@ -258,20 +267,27 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         let source =
                             crate::window_instance::WindowInstance::read(wparam.0 as isize);
                         quick_launch_window::replace_browser_tabs(browser, source, tabs);
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
                 }
-            }
-            LRESULT(1)
+            };
+            LRESULT(isize::from(handled))
         }
         // ダーク / ライトの切り替えで Quick Launch のアイコンを引き直す。
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
-            if msg == WM_THEMECHANGED || is_immersive_color_set(lparam) {
+            if msg == WM_THEMECHANGED || (wparam.0 == 0 && is_immersive_color_set(lparam)) {
                 crate::icon::clear_cache();
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_COMMAND => LRESULT(0),
         WM_DESTROY => {
+            // ウィンドウハンドルが有効なうちにトレイアイコンを外す。
+            super::remove(hwnd);
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -301,6 +317,9 @@ fn is_immersive_color_set(lparam: LPARAM) -> bool {
     // 送り元は別プロセスだが、文字列は共有される形で渡る (Win32 の規約)。
     // NUL 終端までを読む。長さが妥当な範囲に収まらなければ弾く。
     let ptr = lparam.0 as *const u16;
+    if !ptr.is_aligned() {
+        return false;
+    }
     let mut len = 0usize;
     // "ImmersiveColorSet" は 17 文字。想定より長ければ別の通知なので
     // 途中で打ち切ってよい (全体を読み切る必要が無い)。
@@ -372,5 +391,24 @@ mod tests {
     fn prefix_match_is_not_enough() {
         let buffer = wide("ImmersiveColorSetting");
         assert!(!is_immersive_color_set(lparam_for(&buffer)));
+    }
+
+    #[test]
+    fn unaligned_lparam_is_ignored() {
+        let buffer = wide("ImmersiveColorSet");
+        let unaligned = LPARAM(buffer.as_ptr() as isize + 1);
+        assert!(!is_immersive_color_set(unaligned));
+    }
+
+    #[test]
+    fn copydata_null_lparam_returns_zero() {
+        use super::dispatch;
+        use windows::Win32::Foundation::{HWND, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA;
+
+        assert_eq!(
+            dispatch(HWND::default(), WM_COPYDATA, WPARAM(0), LPARAM(0)),
+            LRESULT(0)
+        );
     }
 }

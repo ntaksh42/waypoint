@@ -61,6 +61,19 @@
                            CloseMessage="yes"
                            RebootPrompt="no"
                            Timeout="5" />
+    <!-- Native Messaging host はウィンドウを持たないため強制終了させる -->
+    <util:CloseApplication Id="CloseWaypointTabHost"
+                           Target="waypoint-tab-host.exe"
+                           CloseMessage="no"
+                           TerminateProcess="1"
+                           RebootPrompt="no"
+                           Timeout="5" />
+    <util:CloseApplication Id="CloseWaypointBookmarkHost"
+                           Target="waypoint-bookmark-host.exe"
+                           CloseMessage="no"
+                           TerminateProcess="1"
+                           RebootPrompt="no"
+                           Timeout="5" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">

@@ -132,14 +132,13 @@ fn main() {
 
 fn cleanup(hwnd: HWND) {
     trigger::unregister_hotkeys(hwnd);
-    tray::remove(hwnd);
 }
 
 fn run_message_loop() {
     let mut msg = MSG::default();
     unsafe {
-        // GetMessageW は終了時に 0、エラー時に -1 を返す
-        while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).as_bool() {
+        // GetMessageW は終了時に 0、エラー時に -1 を返すため > 0 で抜ける
+        while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).0 > 0 {
             if !waypoint::quick_launch_window::handle_message(&msg) {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);

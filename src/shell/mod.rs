@@ -8,12 +8,14 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-use windows::Win32::UI::Shell::{IShellWindows, IWebBrowser2, ShellExecuteW, ShellWindows};
+use windows::Win32::UI::Shell::{
+    IShellWindows, IWebBrowser2, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW, ShellWindows,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetLastActivePopup, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
 };
-use windows::core::{BSTR, HSTRING, Interface, w};
+use windows::core::{BSTR, HRESULT, HSTRING, Interface, PCWSTR, w};
 
 use crate::config::OpenMode;
 
@@ -144,19 +146,22 @@ pub fn reveal_in_explorer(path: &str) -> std::io::Result<()> {
 /// waypoint 側では確認を挟まない。
 pub fn run_as_admin(path: &str) -> std::io::Result<()> {
     let target = HSTRING::from(path);
-    let result = unsafe { ShellExecuteW(None, w!("runas"), &target, None, None, SW_SHOWNORMAL) };
-    let code = result.0 as isize;
-    if code > 32 {
-        return Ok(());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(target.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Ok(()) => Ok(()),
+        // 同意を拒否されただけなら失敗として扱わない。呼び出し側が
+        // エラー表示しないための区別 (ERROR_CANCELLED = 1223)
+        Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
+        Err(err) => Err(std::io::Error::other(format!(
+            "ShellExecuteExW runas failed: {err}"
+        ))),
     }
-    // 同意を拒否されただけなら失敗として扱わない。呼び出し側が
-    // エラー表示しないための区別 (ERROR_CANCELLED = 1223)
-    if code == ERROR_CANCELLED.0 as isize {
-        return Ok(());
-    }
-    Err(std::io::Error::other(format!(
-        "ShellExecuteW runas failed with code {code}"
-    )))
 }
 
 /// `This PC` など、ファイルシステム上のパスを持たないシェル項目を開く。

@@ -95,7 +95,13 @@ pub fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
             }
         }
     }
-    key.map(|k| (mods, k))
+    let key = key?;
+    // 修飾キーなしの単体英数字や Space は通常入力を奪ってしまうため、
+    // 単体許可はファンクションキー (F1〜F24) に限る。
+    if mods.0 == 0 && !(0x70..=0x87).contains(&key) {
+        return None;
+    }
+    Some((mods, key))
 }
 
 /// キー名を仮想キーコードに変換する。英数字・ファンクションキー・
@@ -238,7 +244,7 @@ unsafe extern "system" fn key_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             if let Some(f) = match_fallback(info.vkCode) {
                 SWALLOWED.with(|s| s.set(info.vkCode));
                 if (f.mods & MOD_WIN).0 != 0 {
-                    break_win_chord();
+                    break_win_chord(f.mods);
                 }
                 post_hotkey(f.id);
                 return LRESULT(1);
@@ -290,14 +296,26 @@ fn modifiers_match(mods: HOT_KEY_MODIFIERS) -> bool {
         && down(VK_SHIFT) == want(MOD_SHIFT)
 }
 
+/// Win 単独押下と誤認させないために挟む仮想キー。
+/// `Ctrl` が既に押されている (`Win+Ctrl+<key>`) 状態で `VK_CONTROL` の
+/// keyup を送ると物理キーの押下状態が切れてしまうため、未割り当ての `0xE8` を使う。
+fn chord_break_vk(mods: HOT_KEY_MODIFIERS) -> VIRTUAL_KEY {
+    if (mods & MOD_CONTROL).0 != 0 {
+        VIRTUAL_KEY(0xE8)
+    } else {
+        VK_CONTROL
+    }
+}
+
 /// Win 修飾の打鍵を握り潰すと、シェルが「Win 単独押下」とみなして
-/// スタートメニューを開いてしまう。無害な Ctrl の打鍵を挟んで連鎖を切る。
-fn break_win_chord() {
+/// スタートメニューを開いてしまう。無害な打鍵を挟んで連鎖を切る。
+fn break_win_chord(mods: HOT_KEY_MODIFIERS) {
+    let vk = chord_break_vk(mods);
     let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VK_CONTROL,
+                wVk: vk,
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
@@ -412,5 +430,14 @@ mod tests {
         assert_eq!(repeat, LRESULT(1));
         assert_eq!(up, LRESULT(1));
         assert_eq!(SWALLOWED.with(|slot| slot.get()), 0);
+    }
+
+    #[test]
+    fn chord_break_vk_avoids_releasing_held_control() {
+        use super::chord_break_vk;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, VIRTUAL_KEY, VK_CONTROL};
+
+        assert_eq!(chord_break_vk(MOD_WIN), VK_CONTROL);
+        assert_eq!(chord_break_vk(MOD_WIN | MOD_CONTROL), VIRTUAL_KEY(0xE8));
     }
 }
