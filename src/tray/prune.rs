@@ -4,7 +4,7 @@
 //! から UI スレッドで config へ適用する。確認後に設定が変わっていれば、
 //! 確認結果は破棄する。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,6 +21,25 @@ const PRUNE_INTERVAL_MS: u32 = 10 * 60 * 1000;
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static RESULT: Mutex<Option<ScanResult>> = Mutex::new(None);
+
+struct ScanningGuard;
+
+impl Drop for ScanningGuard {
+    fn drop(&mut self) {
+        SCANNING.store(false, Ordering::Release);
+    }
+}
+
+/// シンボリックリンク / ジャンクションをたどらず、エントリ自体の有無を返す。
+/// リンク先が一時的に消えただけの壊れたリンクを自動削除しないため。
+/// `NotFound` 以外の I/O エラーはそのまま返し、誤削除を防ぐ。
+fn entry_exists(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 
 struct ScanResult {
     config: Config,
@@ -50,12 +69,14 @@ pub(crate) fn scan_async(hwnd: HWND) {
         return;
     }
     let notify = hwnd.0 as isize;
+    let scanning = ScanningGuard;
     std::thread::spawn(move || {
-        let missing = crate::config::find_missing(&paths, |p| p.try_exists());
+        let _scanning = scanning;
+        let missing = crate::config::find_missing(&paths, entry_exists);
         let found = !missing.is_empty();
         *RESULT.lock().unwrap_or_else(|e| e.into_inner()) =
             found.then_some(ScanResult { config, missing });
-        SCANNING.store(false, Ordering::Release);
+        drop(_scanning);
         if found {
             unsafe {
                 let _ = PostMessageW(
@@ -148,5 +169,49 @@ mod tests {
         let on_disk = std::fs::read_to_string(path).unwrap();
         std::fs::remove_dir_all(temp).unwrap();
         assert_eq!(on_disk, changed);
+    }
+
+    #[test]
+    fn scanning_guard_resets_flag_on_panic() {
+        SCANNING.store(true, Ordering::Release);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = ScanningGuard;
+            panic!("simulated panic in find_missing");
+        });
+        assert!(!SCANNING.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn broken_symlink_is_preserved_as_existing() {
+        use std::os::windows::fs::symlink_file;
+        use windows::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+        let root = std::env::temp_dir().join(format!(
+            "waypoint-prune-symlink-{:x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("missing-target.txt");
+        let link = root.join("dangling.lnk");
+        if let Err(error) = symlink_file(&target, &link) {
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_PRIVILEGE_NOT_HELD.0 as i32)
+            );
+            return;
+        }
+        assert!(matches!(entry_exists(&link), Ok(true)));
+        assert!(matches!(entry_exists(&target), Ok(false)));
+        let missing = crate::config::find_missing(
+            &[
+                link.to_string_lossy().into_owned(),
+                target.to_string_lossy().into_owned(),
+            ],
+            entry_exists,
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(missing, vec![target.to_string_lossy().into_owned()]);
     }
 }

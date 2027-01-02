@@ -20,13 +20,22 @@ pub(crate) struct PrunedConfig {
     pub(crate) removed: Vec<(String, String)>,
 }
 
+fn read_config_or_backup(config_path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(config_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read_to_string(config_path.with_extension("bak.json"))
+        }
+        result => result,
+    }
+}
+
 pub(crate) fn save_pruned_config(
     config_path: &Path,
     before: &Config,
     missing: &[String],
 ) -> std::io::Result<Option<PrunedConfig>> {
     let _write = super::write_lock::ConfigWriteLock::acquire(config_path)?;
-    let original = std::fs::read_to_string(config_path)?;
+    let original = read_config_or_backup(config_path)?;
     let mut on_disk: Config = parse_json(&original).map_err(std::io::Error::other)?;
     if let Ok(shared) = std::fs::read_to_string(config_path.with_file_name("shared.json")) {
         super::merge_shared_settings_text(&mut on_disk, &shared);
@@ -42,11 +51,22 @@ pub(crate) fn save_pruned_config(
         return Ok(None);
     }
     let text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
-    if std::fs::read_to_string(config_path)? != original {
+    if read_config_or_backup(config_path)? != original {
         return Ok(None);
     }
-    std::fs::write(config_path.with_file_name(PRUNED_BACKUP_NAME), original)?;
-    super::write_atomic(config_path, &text)?;
+    // config.json の置換に失敗したときに前世代の config.pruned.bak を失わないよう、
+    // 一時ファイルへ書き出して同期し、本体更新の成功後にだけ差し替える。
+    let backup_path = config_path.with_file_name(PRUNED_BACKUP_NAME);
+    let backup_tmp = config_path.with_file_name("config.pruned.bak.tmp");
+    super::write_synced(&backup_tmp, &original)?;
+    if let Err(e) = super::write_atomic(config_path, &text) {
+        let _ = std::fs::remove_file(&backup_tmp);
+        return Err(e);
+    }
+    if let Err(e) = super::replace_atomic(&backup_tmp, &backup_path, None) {
+        let _ = std::fs::remove_file(&backup_tmp);
+        crate::panic_log::record(&format!("failed to update {PRUNED_BACKUP_NAME}: {e}"));
+    }
     Ok(Some(PrunedConfig {
         config: on_disk,
         removed,
@@ -286,5 +306,53 @@ mod tests {
         let children = result["items"][0]["items"].as_array().unwrap();
         assert_eq!(children.len(), 1);
         assert_eq!(children[0]["futureItem"], 2);
+    }
+
+    #[test]
+    fn pruning_falls_back_to_backup_when_config_is_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "waypoint-prune-bak-{:x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let bak = path.with_extension("bak.json");
+        let original = r#"{"items":[{"type":"folder","name":"Missing","path":"C:\\missing"},{"type":"folder","name":"Keep","path":"C:\\keep"}]}"#;
+        std::fs::write(&bak, original).unwrap();
+        let before: Config = serde_json::from_str(original).unwrap();
+
+        let applied = save_pruned_config(&path, &before, &[r"C:\missing".to_string()]).unwrap();
+        let saved: Config = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let pruned_backup = std::fs::read_to_string(root.join(PRUNED_BACKUP_NAME)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(applied.unwrap().config.item_paths(), [r"C:\keep"]);
+        assert_eq!(saved.item_paths(), [r"C:\keep"]);
+        assert_eq!(pruned_backup, original);
+    }
+
+    #[test]
+    fn failed_pruned_save_preserves_previous_pruned_backup() {
+        let root = std::env::temp_dir().join(format!(
+            "waypoint-prune-preserve-bak-{:x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let original = r#"{"items":[{"type":"folder","name":"Missing","path":"C:\\missing"}]}"#;
+        std::fs::write(&path, original).unwrap();
+        let pruned_bak = root.join(PRUNED_BACKUP_NAME);
+        std::fs::write(&pruned_bak, "previous-generation").unwrap();
+        // write_atomic が置換に使う tmp パスをディレクトリにして失敗させる。
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        let before: Config = serde_json::from_str(original).unwrap();
+
+        assert!(save_pruned_config(&path, &before, &[r"C:\missing".to_string()]).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&pruned_bak).unwrap(),
+            "previous-generation"
+        );
+        assert!(!root.join("config.pruned.bak.tmp").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

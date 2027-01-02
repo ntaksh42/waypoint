@@ -41,6 +41,10 @@ pub struct AliasRecord {
     pub open: Option<OpenMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// `Action::OpenUrl` の起動先 URL が `path` と異なるときに保持する
+    /// (Office クラウド文書の `ms-excel:ofe|u|...` など)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_url: Option<String>,
 }
 
 impl AliasRecord {
@@ -54,7 +58,7 @@ impl AliasRecord {
         let (kind, _) = self.kind_and_path()?;
         let action = match kind {
             "folder" => Action::OpenFolder(self.open.unwrap_or_default()),
-            "url" => Action::OpenUrl(self.path.clone()),
+            "url" => Action::OpenUrl(self.target_url.clone().unwrap_or_else(|| self.path.clone())),
             "default" => Action::OpenWithDefaultHandler,
             "app" => Action::LaunchApp,
             "setting" => Action::OpenWindowsSetting,
@@ -79,6 +83,9 @@ pub struct Aliases {
     aliases: Vec<AliasRecord>,
     #[serde(skip)]
     revision: u64,
+    /// 読み込み時に `NotFound` 以外のエラーが出た場合、上書きによる消失を防ぐ。
+    #[serde(skip)]
+    load_failed: bool,
     #[serde(skip)]
     pub(crate) live: live::LiveAliases,
 }
@@ -88,14 +95,43 @@ fn aliases_path() -> Option<PathBuf> {
 }
 
 impl Aliases {
-    /// ファイルから読む。無い・読めないときは空。
+    /// ファイルから読む。無いときは空、読めない・壊れているときは上書きを拒否する印を付ける。
     pub fn load() -> Self {
+        let Some(path) = aliases_path() else {
+            return Self {
+                revision: REVISION.load(Ordering::SeqCst),
+                ..Self::default()
+            };
+        };
+        Self::load_from(&path)
+    }
+
+    fn load_from(path: &Path) -> Self {
         // 読む前の版数を持つ。読んでいる間に保存が走れば、こちらが古いと分かる
         let revision = REVISION.load(Ordering::SeqCst);
-        let mut aliases: Self = aliases_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let mut aliases = match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                match serde_json::from_str::<Self>(text) {
+                    Ok(aliases) => aliases,
+                    Err(e) => {
+                        crate::panic_log::record(&format!("failed to parse aliases.json: {e}"));
+                        Self {
+                            load_failed: true,
+                            ..Self::default()
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                crate::panic_log::record(&format!("failed to read aliases.json: {e}"));
+                Self {
+                    load_failed: true,
+                    ..Self::default()
+                }
+            }
+        };
         aliases.revision = revision;
         aliases
     }
@@ -117,8 +153,15 @@ impl Aliases {
         aliases: Vec<String>,
         path: &Path,
     ) -> std::io::Result<()> {
+        if self.load_failed {
+            return Err(std::io::Error::other(
+                "aliases.json could not be loaded; refusing to overwrite",
+            ));
+        }
         let mut updated = self.clone();
-        updated.set(entry, aliases);
+        if !updated.set(entry, aliases) {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -165,10 +208,11 @@ impl Aliases {
             return false;
         };
         self.aliases.retain(|record| record.key != key);
-        let (open, editor) = match &entry.action {
-            Action::OpenFolder(mode) => (Some(*mode), None),
-            Action::OpenInEditor(command) => (None, Some(command.clone())),
-            _ => (None, None),
+        let (open, editor, target_url) = match &entry.action {
+            Action::OpenFolder(mode) => (Some(*mode), None, None),
+            Action::OpenInEditor(command) => (None, Some(command.clone()), None),
+            Action::OpenUrl(target) if target != &entry.path => (None, None, Some(target.clone())),
+            _ => (None, None, None),
         };
         self.aliases
             .extend(aliases.into_iter().map(|alias| AliasRecord {
@@ -179,6 +223,7 @@ impl Aliases {
                 path: entry.path.clone(),
                 open,
                 editor: editor.clone(),
+                target_url: target_url.clone(),
             }));
         true
     }
@@ -314,5 +359,90 @@ mod tests {
                 .is_err()
         );
         assert_eq!(aliases.aliases_of(&entry), ["original"]);
+    }
+
+    #[test]
+    fn load_from_strips_bom_and_protects_corrupt_file_from_overwrite() {
+        let root = std::env::temp_dir().join(format!(
+            "waypoint-aliases-bom-{:x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let bom_path = root.join("bom.json");
+        let mut original = Aliases::default();
+        let entry = folder(r"E:\waypoint");
+        original.set(&entry, vec!["wp".into()]);
+        std::fs::write(
+            &bom_path,
+            format!("\u{feff}{}", serde_json::to_string(&original).unwrap()),
+        )
+        .unwrap();
+
+        let loaded = Aliases::load_from(&bom_path);
+        assert!(!loaded.load_failed);
+        assert_eq!(loaded.aliases_of(&entry), ["wp"]);
+
+        let corrupt_path = root.join("corrupt.json");
+        std::fs::write(&corrupt_path, "{broken").unwrap();
+        let mut corrupt = Aliases::load_from(&corrupt_path);
+        assert!(corrupt.load_failed);
+        assert!(
+            corrupt
+                .set_and_save_to(&entry, vec!["new".into()], &corrupt_path)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&corrupt_path).unwrap(), "{broken");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unsupported_entry_does_not_write_or_bump_revision() {
+        let root = std::env::temp_dir().join(format!(
+            "waypoint-aliases-noop-{:x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("aliases.json");
+        let mut aliases = Aliases::default();
+        let before_rev = REVISION.load(Ordering::SeqCst);
+        let window = Entry {
+            action: Action::FocusWindow(1),
+            ..folder("x")
+        };
+
+        aliases
+            .set_and_save_to(&window, vec!["x".into()], &path)
+            .unwrap();
+
+        assert!(!path.exists());
+        assert_eq!(aliases.revision(), 0);
+        assert_eq!(REVISION.load(Ordering::SeqCst), before_rev);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn office_cloud_url_alias_restores_protocol_handler_target() {
+        let web_url = "https://contoso.sharepoint.com/sites/a/Book.xlsx";
+        let target = format!("ms-excel:ofe|u|{web_url}");
+        let entry = Entry {
+            name: "Book.xlsx".into(),
+            breadcrumb: "Excel Recent".into(),
+            path: web_url.into(),
+            action: Action::OpenUrl(target.clone()),
+            branch: None,
+            azure: None,
+        };
+        let mut aliases = Aliases::default();
+        assert!(aliases.set(&entry, vec!["book".into()]));
+        assert_eq!(
+            aliases.records()[0].target_url.as_deref(),
+            Some(target.as_str())
+        );
+
+        let text = serde_json::to_string(&aliases).unwrap();
+        let loaded: Aliases = serde_json::from_str(&text).unwrap();
+        let fallback = loaded.records()[0].fallback_entry().unwrap();
+        assert_eq!(fallback.path, web_url);
+        assert_eq!(fallback.action, Action::OpenUrl(target));
     }
 }

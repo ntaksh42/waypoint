@@ -11,7 +11,7 @@ pub(super) fn claude_session_files(projects: &Path) -> Vec<(PathBuf, SystemTime)
         .into_iter()
         .filter(|entry| entry.is_dir)
         .flat_map(|project| read_dir_entries(&project.path))
-        .filter(|entry| entry.path.extension().is_some_and(|ext| ext == "jsonl"))
+        .filter(|entry| !entry.is_dir && entry.path.extension().is_some_and(|ext| ext == "jsonl"))
         .filter_map(|entry| Some((entry.path, entry.modified?)))
         .collect()
 }

@@ -27,6 +27,14 @@ static REFRESHING: AtomicBool = AtomicBool::new(false);
 /// ウィンドウ列挙の多重起動を避ける。Recent の走査とは独立に回す。
 static ENUMERATING: AtomicBool = AtomicBool::new(false);
 
+struct FlagGuard(&'static AtomicBool);
+
+impl Drop for FlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathEntry {
     pub name: String,
@@ -100,19 +108,22 @@ struct HistoryEntry {
 pub fn refresh_async(notify: HWND, message: u32) -> bool {
     let notify = notify.0 as isize;
     if !ENUMERATING.swap(true, Ordering::AcqRel) {
+        let guard = FlagGuard(&ENUMERATING);
         thread::spawn(move || {
+            // 通知の後に下ろす。先に下ろすと次の列挙の結果が追い越される
+            let _guard = guard;
             let all_windows = enumerate_windows();
             publish(notify, message, |menus| set_windows(menus, all_windows));
-            // 通知の後に下ろす。先に下ろすと次の列挙の結果が追い越される
-            ENUMERATING.store(false, Ordering::Release);
         });
     }
     if REFRESHING.swap(true, Ordering::AcqRel) {
         return false;
     }
+    let guard = FlagGuard(&REFRESHING);
     thread::spawn(move || {
+        let _guard = guard;
         let started = crate::startup_timing::enabled().then(std::time::Instant::now);
-        let _guard = ComGuard::new();
+        let _com = ComGuard::new();
         let recent = refresh_recent();
         if let Some(started) = started {
             crate::startup_timing::mark_elapsed(
@@ -125,7 +136,6 @@ pub fn refresh_async(notify: HWND, message: u32) -> bool {
             // Recent を調べている間に閉じた窓や、通知領域へ隠れた窓を一覧へ戻さない。
             open_windows::retain_window_candidates(menus);
         });
-        REFRESHING.store(false, Ordering::Release);
     });
     true
 }
@@ -200,7 +210,14 @@ pub fn refresh() -> Menus {
 
 fn refresh_recent() -> RecentPart {
     let recent = scan_recent_items();
-    let mut history = load_history();
+    let (mut history, can_save) = match load_history() {
+        Ok(history) => (history, true),
+        Err(e) => {
+            // 読込・解析に失敗したときに空で保存すると Frequent 履歴が消える。
+            crate::panic_log::record(&format!("failed to load history.json: {e}"));
+            (History::default(), false)
+        }
+    };
     // 何も変わっていないのに書くと、原子的保存だけで 12〜15ms かかる
     // (実測)。Quick Launch の表示と終了のたびに走るため、変化時だけ保存する
     let now = SystemTime::now()
@@ -208,8 +225,11 @@ fn refresh_recent() -> RecentPart {
         .map_or(0, |duration| duration.as_secs());
     let updated = update_history(&mut history, &recent);
     let pruned = prune_history(&mut history, &recent, now);
-    if updated || pruned {
-        let _ = save_history(&history);
+    if can_save
+        && (updated || pruned)
+        && let Err(e) = save_history(&history)
+    {
+        crate::panic_log::record(&format!("failed to save history.json: {e}"));
     }
 
     RecentPart {
@@ -380,14 +400,21 @@ fn history_path() -> Option<PathBuf> {
     dirs::config_dir().map(|path| path.join("waypoint").join("history.json"))
 }
 
-fn load_history() -> History {
+fn load_history() -> std::io::Result<History> {
     let Some(path) = history_path() else {
-        return History::default();
+        return Ok(History::default());
     };
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    load_history_from(&path)
+}
+
+fn load_history_from(path: &Path) -> std::io::Result<History> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(History::default()),
+        Err(e) => return Err(e),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).map_err(std::io::Error::other)
 }
 
 fn save_history(history: &History) -> std::io::Result<()> {
@@ -409,89 +436,4 @@ fn display_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recent_candidates_keep_the_newest_shortcut_for_each_target() {
-        let make_item = |path: &str, modified| RecentItem {
-            entry: PathEntry {
-                name: path.into(),
-                path: path.into(),
-            },
-            is_dir: false,
-            modified,
-        };
-        let mut items = vec![
-            make_item(r"C:\old.txt", 10),
-            make_item(r"C:\other.txt", 20),
-            make_item(r"C:\OLD.txt", 30),
-        ];
-
-        order_recent_items(&mut items);
-
-        let timestamps: Vec<_> = items.iter().map(|item| item.modified).collect();
-        assert_eq!(timestamps, [30, 20]);
-    }
-
-    #[test]
-    fn history_only_counts_a_new_recent_timestamp() {
-        let item = RecentItem {
-            entry: PathEntry {
-                name: "file.txt".into(),
-                path: "C:\\file.txt".into(),
-            },
-            is_dir: false,
-            modified: 100,
-        };
-        let mut history = History::default();
-        update_history(&mut history, std::slice::from_ref(&item));
-        update_history(&mut history, std::slice::from_ref(&item));
-        assert_eq!(history.entries["c:\\file.txt"].count, 1);
-    }
-
-    fn history_entry(last_used: u64) -> HistoryEntry {
-        HistoryEntry {
-            name: "x".into(),
-            path: "x".into(),
-            is_dir: true,
-            count: 1,
-            last_seen: last_used,
-            last_used,
-        }
-    }
-
-    #[test]
-    fn prune_history_drops_stale_and_excess_but_keeps_current_recent_items() {
-        let now = 2 * HISTORY_MAX_AGE_SECS;
-        let mut history = History::default();
-        history.entries.insert("stale".into(), history_entry(1));
-        // 今の Recent に載っている項目は古くても残す (残さないと毎回作り直して保存する)
-        history
-            .entries
-            .insert("current/old".into(), history_entry(1));
-        for i in 0..HISTORY_MAX_ENTRIES + 5 {
-            history
-                .entries
-                .insert(format!("fresh/{i:05}"), history_entry(now - 10 + i as u64));
-        }
-        let recent = [RecentItem {
-            entry: PathEntry {
-                name: "old".into(),
-                path: "current/old".into(),
-            },
-            is_dir: true,
-            modified: 1,
-        }];
-        assert!(prune_history(&mut history, &recent, now));
-        assert!(!history.entries.contains_key("stale"));
-        assert!(history.entries.contains_key("current/old"));
-        // 上限超過ぶんは最終利用が古いもの (fresh/00000 側) から落ちる
-        assert!(!history.entries.contains_key("fresh/00000"));
-        let newest = format!("fresh/{:05}", HISTORY_MAX_ENTRIES + 4);
-        assert!(history.entries.contains_key(&newest));
-        assert_eq!(history.entries.len(), HISTORY_MAX_ENTRIES);
-        // 2 回目は変化なし
-        assert!(!prune_history(&mut history, &recent, now));
-    }
-}
+mod tests;

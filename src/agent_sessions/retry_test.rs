@@ -54,3 +54,41 @@ fn a_temporarily_locked_session_is_read_again_without_a_timestamp_change() {
         Some("Review")
     );
 }
+
+#[test]
+fn nested_json_fields_cannot_override_top_level_claude_fields() {
+    let head = r#"{"type":"user","cwd":"E:\\real","sessionId":"x"}
+{"type":"custom-title","customTitle":"Real Title","sessionId":"x"}"#;
+    let tail = r#"{"type":"assistant","cwd":"E:\\real","message":{"content":[{"type":"tool_use","input":{"cwd":"E:\\nested","customTitle":"Fake","aiTitle":"Fake AI"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"cwd":"E:\\nested2","aiTitle":"Fake AI 2"}}]}}"#;
+    let parsed = parse_claude(head, tail).unwrap();
+    assert_eq!(parsed.cwd, r"E:\real");
+    assert_eq!(parsed.title.as_deref(), Some("Real Title"));
+
+    // 末尾が巨大な入れ子行の途中から始まっていても、先頭の完全な行を優先する。
+    let truncated_tail = r#"put":{"cwd":"E:\\truncated-nested","aiTitle":"Fake"}}"#;
+    let parsed = parse_claude(head, truncated_tail).unwrap();
+    assert_eq!(parsed.cwd, r"E:\real");
+    assert_eq!(parsed.title.as_deref(), Some("Real Title"));
+}
+
+#[test]
+fn blank_custom_title_keeps_scanning_backward_for_earlier_valid_title() {
+    let head = r#"{"type":"custom-title","customTitle":"Head Title"}"#;
+    let tail = r#"{"type":"user","cwd":"E:\\work"}
+{"type":"custom-title","customTitle":"Tail Valid"}
+{"type":"custom-title","customTitle":"   "}
+{"type":"ai-title","aiTitle":"AI Fallback"}"#;
+    assert_eq!(
+        parse_claude(head, tail).unwrap().title.as_deref(),
+        Some("Tail Valid")
+    );
+
+    let blank_tail = r#"{"type":"user","cwd":"E:\\work"}
+{"type":"custom-title","customTitle":"  "}
+{"type":"ai-title","aiTitle":"AI Fallback"}"#;
+    assert_eq!(
+        parse_claude(head, blank_tail).unwrap().title.as_deref(),
+        Some("Head Title")
+    );
+}

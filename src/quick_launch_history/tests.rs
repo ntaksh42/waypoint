@@ -31,7 +31,11 @@ fn concurrent_selections_each_increase_the_persisted_count() {
             });
         }
     });
-    let count = load_from(&path).entries.get(key).map(|entry| entry.count);
+    let count = load_from(&path)
+        .unwrap()
+        .entries
+        .get(key)
+        .map(|entry| entry.count);
     fs::remove_dir_all(root).unwrap();
     assert_eq!(count, Some(COUNT as u64));
     let ranking = recorder
@@ -235,4 +239,113 @@ fn bench_history_scaling() {
             compact.len()
         );
     }
+}
+
+#[test]
+fn load_from_strips_bom_and_defaults_missing_entries_field() {
+    let root = std::env::temp_dir().join(format!(
+        "waypoint-history-bom-{:x}",
+        windows::core::GUID::new().unwrap().to_u128()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("history.json");
+    std::fs::write(&path, "\u{feff}{}").unwrap();
+    let loaded = load_from(&path).unwrap();
+    assert!(loaded.entries.is_empty());
+    assert!(loaded.query_picks.is_empty());
+
+    std::fs::write(
+        &path,
+        "\u{feff}{\"entries\":{\"folder|c:\\\\a\":{\"count\":4,\"last_used\":9}}}",
+    )
+    .unwrap();
+    let loaded = load_from(&path).unwrap();
+    assert_eq!(loaded.entries["folder|c:\\a"].count, 4);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn corrupt_history_is_not_overwritten_on_record() {
+    let root = std::env::temp_dir().join(format!(
+        "waypoint-history-corrupt-{:x}",
+        windows::core::GUID::new().unwrap().to_u128()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("history.json");
+    std::fs::write(&path, "{broken").unwrap();
+    let recorder = HistoryRecorder::default();
+
+    assert!(load_from(&path).is_err());
+    recorder.record(r"folder|c:\project".into(), None, &path);
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+    assert!(!path.with_extension("bak.json").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn count_selection_saturates_at_u64_max() {
+    let mut records = HashMap::from([(
+        "k".to_string(),
+        HistoryEntry {
+            count: u64::MAX,
+            last_used: 1,
+        },
+    )]);
+    count_selection(&mut records, "k".into(), 2);
+    assert_eq!(records["k"].count, u64::MAX);
+    assert_eq!(records["k"].last_used, 2);
+}
+
+#[test]
+fn future_last_used_is_clamped_in_prune_and_ranking() {
+    let now = 2 * MAX_AGE_SECS;
+    let mut history = History::default();
+    history.entries.insert(
+        r"folder|c:\future".into(),
+        HistoryEntry {
+            count: 1,
+            last_used: now + 999_999,
+        },
+    );
+    for i in 0..MAX_ENTRIES {
+        history.entries.insert(
+            format!(r"folder|c:\item-{i}"),
+            HistoryEntry {
+                count: 1,
+                last_used: now,
+            },
+        );
+    }
+    prune(&mut history, now);
+    assert_eq!(history.entries.len(), MAX_ENTRIES);
+    for record in history.entries.values() {
+        assert!(record.last_used <= now);
+    }
+
+    let entry = Entry {
+        name: "Future".into(),
+        path: r"c:\future".into(),
+        breadcrumb: String::new(),
+        action: Action::OpenFolder(crate::config::OpenMode::Reuse),
+        branch: None,
+        azure: None,
+    };
+    let ranking = Ranking::from_history_at(
+        History {
+            entries: HashMap::from([(
+                key_for(&entry).unwrap(),
+                HistoryEntry {
+                    count: 1,
+                    last_used: now + 999_999,
+                },
+            )]),
+            ..History::default()
+        },
+        now,
+    );
+    assert_eq!(
+        ranking.rank_lower(&entry, &entry.path),
+        (u64::MAX - 1, u64::MAX - now)
+    );
 }

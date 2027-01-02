@@ -59,21 +59,24 @@ fn save_at(
         })
         .collect();
     if changed.is_empty() {
-        return Ok(count);
+        return Ok(0);
     }
 
     // 共有設定と並びが異なる場合は、別のプロジェクトに適用しない。
+    let project_key = |project: &AzureDevOpsProject| {
+        (
+            project.organization.trim().to_lowercase(),
+            project.project.trim().to_lowercase(),
+        )
+    };
     let same_projects = typed
         .settings
         .quick_launch
         .azure_devops
         .projects
         .iter()
-        .map(|project| (&project.organization, &project.project))
-        .eq(before
-            .projects
-            .iter()
-            .map(|project| (&project.organization, &project.project)));
+        .map(project_key)
+        .eq(before.projects.iter().map(project_key));
     let mirrored = same_projects
         && config
             .get_mut("settings")
@@ -172,5 +175,67 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(result, expected);
         assert_eq!(shared, expected["settings"]);
+    }
+
+    #[test]
+    fn noop_optimization_returns_zero() {
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let root = std::env::temp_dir().join(format!("waypoint-optimize-noop-{id:x}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let config = json!({
+            "settings": {
+                "quickLaunch": {
+                    "azureDevops": {
+                        "projects": [{"organization":"org","project":"proj","priority":5}]
+                    }
+                }
+            }
+        });
+        write_json(&path, &config).unwrap();
+        let count = save_at(&path, |_| 3).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn mirrors_to_config_when_project_names_differ_only_in_case_and_whitespace() {
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let root = std::env::temp_dir().join(format!("waypoint-optimize-case-{id:x}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let shared = root.join("shared.json");
+        let config = json!({
+            "settings": {
+                "quickLaunch": {
+                    "azureDevops": {
+                        "projects": [{"organization":"Org","project":"Proj","priority":10}]
+                    }
+                }
+            }
+        });
+        let shared_settings = json!({
+            "quickLaunch": {
+                "azureDevops": {
+                    "projects": [{"organization":" org ","project":" proj ","priority":10}]
+                }
+            }
+        });
+        write_json(&path, &config).unwrap();
+        write_json(&shared, &shared_settings).unwrap();
+
+        let count = save_at(&path, |azure| {
+            azure.projects[0].priority = 2;
+            1
+        })
+        .unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(
+            saved["settings"]["quickLaunch"]["azureDevops"]["projects"][0]["priority"],
+            json!(2)
+        );
     }
 }

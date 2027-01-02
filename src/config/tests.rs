@@ -357,3 +357,53 @@ fn windows_edited_configuration_accepts_a_utf8_byte_order_mark() {
     assert_eq!(config.item_paths(), [r"C:\work"]);
     assert!(!config.settings.prune_missing_items);
 }
+
+#[test]
+fn write_atomic_cleans_up_temp_file_on_failure() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let dir = std::env::temp_dir().join(format!("waypoint-atomic-fail-{id:x}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 置換先をディレクトリにすると rename/ReplaceFileW が失敗する。
+    let target = dir.join("config.json");
+    std::fs::create_dir(&target).unwrap();
+    let tmp = target.with_extension("json.tmp");
+
+    assert!(write_atomic(&target, "payload").is_err());
+    assert!(!tmp.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn load_at_returns_failed_on_non_not_found_metadata_error() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let dir = std::env::temp_dir().join(format!("waypoint-load-err-{id:x}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 親がファイルなので symlink_metadata は NotFound ではなく別エラーになる。
+    let blocker = dir.join("file");
+    std::fs::write(&blocker, "x").unwrap();
+    let invalid = blocker.join("config.json");
+
+    let outcome = super::load_at(&invalid);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(outcome, super::LoadOutcome::Failed(_)));
+}
+
+#[test]
+fn favorite_path_key_normalizes_separators_and_trailing_slashes() {
+    let vars = std::collections::BTreeMap::new();
+    let key = |p| super::favorite_path_key(p, &vars);
+
+    assert_eq!(key(r"C:\Work\"), key("c:/work"));
+    assert_eq!(key(r"C:\Work\\"), key(r"C:\work"));
+    assert_eq!(key(r"C:\"), (r"c:\".to_string(), true));
+    assert_eq!(key("C:/"), (r"c:\".to_string(), true));
+    assert_eq!(
+        key(r"\\server\share\"),
+        (r"\\server\share\".to_string(), true)
+    );
+    assert_eq!(
+        key("//Server/Share/"),
+        (r"\\server\share\".to_string(), true)
+    );
+    assert_eq!(key(r"\\server\share\dir\"), key("//SERVER/SHARE/dir"));
+}
