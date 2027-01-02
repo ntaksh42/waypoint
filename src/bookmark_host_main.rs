@@ -10,43 +10,111 @@
 //! overlapped I/O で開いて読みと書きを別スレッドで同時に走らせる。
 
 use std::io::{self, Read, Write};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use waypoint::bookmark_editor::{MAX_FRAME_BYTES, PIPE_PATH};
+use waypoint::bookmark_editor::{MAX_FRAME_BYTES, pipe_path};
 
-/// 編集画面とのパイプ (`HANDLE` の値)。閉じている間は `None`。
-/// 書き込み (main スレッド) と閉じる処理 (中継スレッド) が重ならないよう Mutex で守る。
-static PIPE: Mutex<Option<isize>> = Mutex::new(None);
+/// 編集画面との現在の接続。`PIPE` ロックは `Arc` の複製・差し替えの間だけ持ち、
+/// ブロッキングな読み書き中は保持しない。
+static PIPE: Mutex<Option<Arc<PipeConnection>>> = Mutex::new(None);
+
+struct PipeConnection {
+    handle: isize,
+    closed: AtomicBool,
+    // ヘッダと本文の書き込みが別スレッドから混ざらないようにする (切断処理は取らない)
+    write_lock: Mutex<()>,
+}
+
+impl PipeConnection {
+    fn new(handle: isize) -> Self {
+        Self {
+            handle,
+            closed: AtomicBool::new(false),
+            write_lock: Mutex::new(()),
+        }
+    }
+
+    fn write_frame(&self, body: &[u8]) -> io::Result<()> {
+        let _guard = self.write_lock.lock().expect("pipe write lock poisoned");
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        let header = (body.len() as u32).to_le_bytes();
+        // 小さいフレームは 1 回の書き込みにまとめ、大きいフレームは 64MB の再確保を避けて分けて送る
+        if body.len() <= 4096 {
+            let mut stack = [0u8; 4100];
+            stack[..4].copy_from_slice(&header);
+            stack[4..4 + body.len()].copy_from_slice(body);
+            pipe::write_all(self.handle, &stack[..4 + body.len()])
+        } else {
+            pipe::write_all(self.handle, &header)?;
+            pipe::write_all(self.handle, body)
+        }
+    }
+
+    fn cancel(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            pipe::cancel_io(self.handle);
+        }
+    }
+}
+
+impl Drop for PipeConnection {
+    fn drop(&mut self) {
+        pipe::close(self.handle);
+    }
+}
+
+fn disconnect(conn: &Arc<PipeConnection>) {
+    {
+        let mut slot = PIPE.lock().expect("pipe lock poisoned");
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, conn))
+        {
+            *slot = None;
+        }
+    }
+    conn.cancel();
+}
 
 fn main() {
-    std::thread::spawn(relay_editor_to_browser);
+    let Ok(target_pipe) = pipe_path() else {
+        return;
+    };
+    std::thread::spawn(move || relay_editor_to_browser(&target_pipe));
 
     let mut input = io::stdin().lock();
     // stdin が閉じた (ブラウザが拡張を止めた) ら終わる
     while let Ok(Some(frame)) = read_frame(&mut input) {
-        let guard = PIPE.lock().expect("pipe lock poisoned");
-        if let Some(handle) = *guard {
-            // 失敗したら中継スレッド側の読み取りも失敗し、そちらで閉じて再接続する
-            let _ = pipe::write_all(handle, &with_length(&frame));
+        let current = PIPE.lock().expect("pipe lock poisoned").clone();
+        if let Some(conn) = current
+            && conn.write_frame(&frame).is_err()
+        {
+            disconnect(&conn);
         }
     }
 }
 
 /// 編集画面への接続を保ち、編集画面から来たフレームを stdout へ流す。
-fn relay_editor_to_browser() {
+fn relay_editor_to_browser(target_pipe: &str) {
     let stdout = io::stdout();
     loop {
-        let Ok(handle) = pipe::connect(PIPE_PATH) else {
+        let Ok(handle) = pipe::connect(target_pipe) else {
             std::thread::sleep(Duration::from_secs(1));
             continue;
         };
-        *PIPE.lock().expect("pipe lock poisoned") = Some(handle);
+        let conn = Arc::new(PipeConnection::new(handle));
+        *PIPE.lock().expect("pipe lock poisoned") = Some(Arc::clone(&conn));
 
-        while let Ok(frame) = read_pipe_frame(handle) {
+        while let Ok(frame) = read_pipe_frame(conn.handle) {
             let mut out = stdout.lock();
+            let header = (frame.len() as u32).to_le_bytes();
             if out
-                .write_all(&with_length(&frame))
+                .write_all(&header)
+                .and_then(|_| out.write_all(&frame))
                 .and_then(|_| out.flush())
                 .is_err()
             {
@@ -55,8 +123,7 @@ fn relay_editor_to_browser() {
             }
         }
 
-        *PIPE.lock().expect("pipe lock poisoned") = None;
-        pipe::close(handle);
+        disconnect(&conn);
         std::thread::sleep(Duration::from_secs(1));
     }
 }
@@ -93,14 +160,6 @@ fn checked_length(header: [u8; 4]) -> io::Result<usize> {
     Ok(length)
 }
 
-/// 長さ 4 バイトを前に付けた 1 フレーム。1 回の書き込みで送り、他の書き込みと混ざらないようにする。
-fn with_length(body: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    frame.extend_from_slice(body);
-    frame
-}
-
 /// overlapped I/O で開いた名前付きパイプの読み書き。
 mod pipe {
     use std::ffi::c_void;
@@ -110,9 +169,10 @@ mod pipe {
         CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile,
+        SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT, WriteFile,
     };
-    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Threading::CreateEventW;
     use windows::core::{HSTRING, PCWSTR};
 
@@ -129,11 +189,18 @@ mod pipe {
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
+                // サーバー側による偽装を防ぐため SECURITY_ANONYMOUS を付ける
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
                 None,
             )
         };
         opened.map(|h| h.0 as isize).map_err(io::Error::other)
+    }
+
+    pub fn cancel_io(raw: isize) {
+        unsafe {
+            let _ = CancelIoEx(handle(raw), None);
+        }
     }
 
     pub fn close(raw: isize) {

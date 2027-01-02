@@ -90,6 +90,27 @@ public class ReplaceSpecTests
         var spec = new ReplaceSpec("example", "new", true, true, UseRegex: true, IgnoreCase: true);
         Assert.InRange(spec.CreateMatcher().MatchTimeout, TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(1));
     }
+
+    [Fact]
+    public void Plan_respects_an_overall_time_budget()
+    {
+        var spec = new ReplaceSpec("^(a+)+$", "x", true, false, UseRegex: true, IgnoreCase: false);
+        var targets = Enumerable.Range(0, 10)
+            .Select(_ => Bookmark(new string('a', 30) + "!", "https://x.test/"))
+            .ToList();
+
+        Assert.Throws<System.Text.RegularExpressions.RegexMatchTimeoutException>(
+            () => spec.Plan(targets, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void Plan_with_a_generous_budget_completes_normally()
+    {
+        var spec = new ReplaceSpec("foo", "bar", true, false, UseRegex: false, IgnoreCase: false);
+        var changes = spec.Plan(new[] { Bookmark("foo", "https://x.test/") }, TimeSpan.FromSeconds(1));
+
+        Assert.Equal("bar", Assert.Single(changes).NewTitle);
+    }
 }
 
 public class DuplicateFinderTests
@@ -146,6 +167,15 @@ public class DuplicateFinderTests
     [Fact]
     public void Unparseable_urls_fall_back_to_trimmed_text()
     {
-        Assert.Equal("not a url", DuplicateFinder.KeyOf(" not a url/ "));
+        Assert.Equal("not a url/", DuplicateFinder.KeyOf(" not a url/ "));
+    }
+
+    [Theory]
+    [InlineData("javascript:alert(1)/", "javascript:alert(1)")]
+    [InlineData("data:text/plain,abc/", "data:text/plain,abc")]
+    [InlineData("https://example.com/a//", "https://example.com/a/")]
+    public void Trailing_slash_stripping_only_applies_to_single_slash_on_http_and_https(string a, string b)
+    {
+        Assert.NotEqual(DuplicateFinder.KeyOf(a), DuplicateFinder.KeyOf(b));
     }
 }

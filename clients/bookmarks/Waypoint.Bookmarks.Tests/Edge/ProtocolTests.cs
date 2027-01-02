@@ -1,9 +1,24 @@
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Waypoint.Bookmarks.Edge;
 using Waypoint.Bookmarks.Edge.Protocol;
 
 namespace Waypoint.Bookmarks.Tests.Edge;
+
+public class ProtocolConstantsTests
+{
+    [Fact]
+    public void Pipe_name_includes_the_current_user_sid()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var sid = identity.User!.Value;
+
+        Assert.Equal(ProtocolConstants.PipeNameForSid(sid), ProtocolConstants.CurrentUserPipeName());
+        Assert.Equal($"waypoint-bookmarks-{sid}", ProtocolConstants.CurrentUserPipeName());
+        Assert.StartsWith("waypoint-bookmarks-S-1-", ProtocolConstants.CurrentUserPipeName());
+    }
+}
 
 public class FramingTests
 {

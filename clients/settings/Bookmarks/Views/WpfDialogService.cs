@@ -37,6 +37,8 @@ internal sealed class WpfDialogService : IDialogService
     public void OpenFolder(string path)
     {
         Directory.CreateDirectory(path);
-        Process.Start("explorer.exe", path);
+        var info = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+        info.ArgumentList.Add(path);
+        Process.Start(info);
     }
 }

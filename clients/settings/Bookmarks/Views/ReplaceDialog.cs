@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using Waypoint.Bookmarks.Core.Bookmarks;
 using Waypoint.Bookmarks.Core.Editing;
 
@@ -10,9 +11,12 @@ namespace Waypoint.Settings.Bookmarks.Views;
 internal sealed class ReplaceDialog : Window
 {
     private const int PreviewLimit = 200;
+    private static readonly TimeSpan _debounceDelay = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan _previewBudget = TimeSpan.FromMilliseconds(300);
 
     private readonly IReadOnlyList<BookmarkNode> _targets;
     private readonly string _scopeLabel;
+    private readonly DispatcherTimer _debounceTimer;
     private readonly TextBox _find = new() { Margin = new Thickness(0, 2, 0, 6) };
     private readonly TextBox _replacement = new() { Margin = new Thickness(0, 2, 0, 6) };
     private readonly CheckBox _inTitle = new() { Content = "Name", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
@@ -40,14 +44,28 @@ internal sealed class ReplaceDialog : Window
         DockPanel.SetDock(top, Dock.Top);
         Content = new DockPanel { Margin = new Thickness(12), Children = { buttons, top, _preview } };
 
-        _find.TextChanged += (_, _) => Refresh();
-        _replacement.TextChanged += (_, _) => Refresh();
+        _debounceTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = _debounceDelay };
+        _debounceTimer.Tick += (_, _) =>
+        {
+            _debounceTimer.Stop();
+            Refresh();
+        };
+        _find.TextChanged += (_, _) => ScheduleRefresh();
+        _replacement.TextChanged += (_, _) => ScheduleRefresh();
         foreach (var box in new[] { _inTitle, _inUrl, _useRegex, _ignoreCase })
         {
-            box.Checked += (_, _) => Refresh();
-            box.Unchecked += (_, _) => Refresh();
+            box.Checked += (_, _) => ScheduleRefresh();
+            box.Unchecked += (_, _) => ScheduleRefresh();
         }
+        Closed += (_, _) => _debounceTimer.Stop();
         Loaded += (_, _) => { _find.Focus(); Refresh(); };
+    }
+
+    private void ScheduleRefresh()
+    {
+        _ok.IsEnabled = false;
+        _debounceTimer.Stop();
+        _debounceTimer.Start();
     }
 
     private ReplaceSpec Spec() => new(_find.Text, _replacement.Text, _inTitle.IsChecked == true, _inUrl.IsChecked == true,
@@ -64,7 +82,7 @@ internal sealed class ReplaceDialog : Window
         }
 
         IReadOnlyList<ReplaceChange> changes;
-        try { changes = Spec().Plan(_targets); }
+        try { changes = Spec().Plan(_targets, _previewBudget); }
         catch (RegexMatchTimeoutException)
         {
             _summary.Text = "The regular expression took too long. Simplify it and try again.";

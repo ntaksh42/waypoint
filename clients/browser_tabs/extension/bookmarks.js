@@ -12,6 +12,7 @@
 
   let port;
   let snapshotTimer;
+  let snapshotSeq = 0;
 
   function connect() {
     if (port) return;
@@ -24,7 +25,10 @@
     }
     const connection = port;
     connection.onMessage.addListener(message => onMessage(connection, message));
-    port.onDisconnect.addListener(() => {
+    connection.onDisconnect.addListener(() => {
+      if (port !== connection) return;
+      clearTimeout(snapshotTimer);
+      snapshotTimer = undefined;
       port = undefined;
       setTimeout(connect, RETRY_MS);
     });
@@ -38,10 +42,32 @@
   }
 
   async function sendSnapshot(connection = port, reqId) {
-    if (!connection) return;
-    const [root] = await chrome.bookmarks.getTree();
-    if (port !== connection) return;
-    connection.postMessage({ type: "snapshot", reqId, correlatesSnapshots: true, tree: root.children.map(slim) });
+    if (!connection || port !== connection) return;
+    // 取得完了の順が前後しても古い一覧で上書きしないよう、開始時点で採番する
+    const seq = ++snapshotSeq;
+    try {
+      const [root] = await chrome.bookmarks.getTree();
+      if (port !== connection) return;
+      connection.postMessage({
+        type: "snapshot",
+        reqId,
+        seq,
+        correlatesSnapshots: true,
+        tree: root.children.map(slim),
+      });
+    } catch (error) {
+      if (port === connection && reqId !== undefined && reqId !== null) {
+        try {
+          connection.postMessage({
+            type: "snapshotError",
+            reqId,
+            error: String((error && error.message) || error),
+          });
+        } catch {
+          // 切断やサイズ超過でエラー通知も送れない場合は無視する
+        }
+      }
+    }
   }
 
   function scheduleSnapshot() {
@@ -81,23 +107,29 @@
   }
 
   async function onMessage(connection, message) {
-    if (port !== connection) return;
+    if (port !== connection || !message || typeof message !== "object") return;
     if (message.type === "requestSnapshot") {
       await sendSnapshot(connection, message.reqId);
       return;
     }
     if (message.type !== "command") return;
+    let response;
     try {
       const data = await run(message.op, message.args || {});
-      if (port === connection) connection.postMessage({ type: "result", reqId: message.reqId, ok: true, ...data });
+      response = { type: "result", reqId: message.reqId, ok: true, ...data };
     } catch (error) {
-      if (port === connection) {
-        connection.postMessage({
-          type: "result",
-          reqId: message.reqId,
-          ok: false,
-          error: String((error && error.message) || error),
-        });
+      response = {
+        type: "result",
+        reqId: message.reqId,
+        ok: false,
+        error: String((error && error.message) || error),
+      };
+    }
+    if (port === connection) {
+      try {
+        connection.postMessage(response);
+      } catch {
+        // 送信失敗は誤った ok: false 応答に変えず無視する
       }
     }
     scheduleSnapshot();
