@@ -125,45 +125,51 @@ pub(super) fn begin() {
     let Some(selected) = super::input::selected_entry() else {
         return;
     };
-    let target = alias_list_target(selected);
+    let Some(edit) = STATE.with(|state| state.borrow().edit) else {
+        return;
+    };
+    // `read_text` は Win32 呼び出しなので STATE の借用外で読む (#249)
+    let saved_query = super::input::read_text(edit);
+    let target = alias_list_target(selected, &saved_query);
     if !Aliases::supports(&target) {
         return;
     }
-    let edit = STATE.with(|state| {
+    let current = STATE.with(|state| {
         let mut state = state.borrow_mut();
-        let edit = state.edit?;
         let live = state.index.aliases.live.begin(&target);
         let current = match &live {
             Ok(Some(target)) => state.index.aliases.live.names(target.key()).join(" "),
             Ok(None) => state.index.aliases.aliases_of(&target).join(" "),
             Err(_) => String::new(),
         };
-        let saved_query = super::input::read_text(edit);
         state.alias_edit = Some(AliasEdit {
             target,
             error: live.as_ref().err().cloned(),
             live,
             saved_query,
         });
-        Some((edit, current))
+        // 開いている間に届く非同期の応答と Tab の保留で、一覧を上書きさせない (#249)
+        super::azure_live::invalidate_azure_live_searches(&mut state);
+        state.everything_active = false;
+        state.path_tab_pending = None;
+        state.previous_query = None;
+        // コピー直後の COPIED バッジを ALIAS へ切り替える (#310)
+        state.copy_feedback = false;
+        current
     });
-    let Some((edit, current)) = edit else {
-        return;
-    };
     // 借用の外で書き換える。EN_CHANGE が同期で届き、`render` が走る
     set_text(edit, &current);
     STATE.with(render);
 }
 
 /// `al ` の行は breadcrumb に別名を足した表示用なので、元の候補へ置き換える。
-fn alias_list_target(selected: Entry) -> Entry {
+fn alias_list_target(selected: Entry, query: &str) -> Entry {
+    let Some(filter) = query.strip_prefix(crate::quick_launch::ALIAS_LIST_PREFIX) else {
+        return selected;
+    };
     STATE.with(|state| {
-        let state = state.borrow();
-        let query = state.edit.map(super::input::read_text).unwrap_or_default();
-        let Some(filter) = query.strip_prefix(crate::quick_launch::ALIAS_LIST_PREFIX) else {
-            return selected;
-        };
         state
+            .borrow()
             .index
             .alias_rows(filter)
             .into_iter()

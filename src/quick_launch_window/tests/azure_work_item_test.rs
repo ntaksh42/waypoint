@@ -61,3 +61,71 @@ fn live_message_explains_when_attributes_drop_every_fetched_item() {
     assert!(message.starts_with("None of the 5 fetched work items match the attributes."));
     assert!(message.contains("up to 300"));
 }
+
+#[test]
+fn start_azure_live_search_early_returns_leave_active_false_and_results_intact() {
+    use super::super::State;
+    use super::super::azure_live::{
+        start_azure_pipeline_live_search, start_azure_pull_request_live_search,
+        start_azure_work_item_live_search,
+    };
+    use crate::quick_launch::{PipelineFilter, PullRequestFilter};
+    use std::cell::RefCell;
+    use windows::Win32::Foundation::HWND;
+
+    let seed = entry("Existing", Some(Kind::WorkItem));
+    let state = RefCell::new(State {
+        list: Some(HWND::default()),
+        window: None,
+        results: vec![seed.clone()],
+        ..State::default()
+    });
+    assert!(!start_azure_work_item_live_search(
+        &state,
+        WorkItemFilter::default(),
+        "bug"
+    ));
+    assert!(!start_azure_pull_request_live_search(
+        &state,
+        PullRequestFilter::default(),
+        "pr"
+    ));
+    assert!(!start_azure_pipeline_live_search(
+        &state,
+        PipelineFilter::All,
+        "ci"
+    ));
+    let s = state.borrow();
+    assert!(!s.azure_work_items_active);
+    assert!(!s.azure_pull_requests_live_active);
+    assert!(!s.azure_pipelines_live_active);
+    assert_eq!(s.results, [seed]);
+
+    // list が None でも active が立たず、results が保たれる
+    let state = RefCell::new(State {
+        list: None,
+        window: Some(HWND::default()),
+        results: vec![entry("Keep", None)],
+        ..State::default()
+    });
+    assert!(!start_azure_work_item_live_search(
+        &state,
+        WorkItemFilter::default(),
+        "bug"
+    ));
+    assert!(!start_azure_pull_request_live_search(
+        &state,
+        PullRequestFilter::default(),
+        "pr"
+    ));
+    assert!(!start_azure_pipeline_live_search(
+        &state,
+        PipelineFilter::All,
+        "ci"
+    ));
+    let s = state.borrow();
+    assert!(!s.azure_work_items_active);
+    assert!(!s.azure_pull_requests_live_active);
+    assert!(!s.azure_pipelines_live_active);
+    assert_eq!(s.results.len(), 1);
+}

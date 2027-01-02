@@ -100,3 +100,19 @@ fn without_browsing_path_entry_is_prepended() {
     assert_eq!(state.results.len(), 1);
     assert_eq!(state.results[0].path, r"C:\U");
 }
+
+#[test]
+fn zero_match_tab_after_listing_requests_refresh() {
+    use super::super::path_browse::should_refresh_after_tab;
+
+    let mut state = state_with_list(r"C:\", &["Users"]);
+    let planned = plan_path_tab(&mut state, r"C:\NoSuch", false);
+    assert_eq!(planned, None);
+    assert!(state.path_tab_pending.is_none());
+    assert!(should_refresh_after_tab(planned.as_deref(), false, false));
+
+    // 列挙待ちの保留中・Shift+Tab では更新しない
+    assert!(!should_refresh_after_tab(None, false, true));
+    assert!(!should_refresh_after_tab(None, true, false));
+    assert!(!should_refresh_after_tab(Some(r"C:\Users\"), false, false));
+}

@@ -41,6 +41,7 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
     };
     let mut hints = vec![(ENTER, verb)];
     let has_path = !entry.path.is_empty();
+    let revealable = super::operations::is_revealable(entry);
     match &entry.action {
         Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => {
             hints.push(("Ctrl+W", "Close window"))
@@ -54,20 +55,20 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
             }
         }
         Action::OpenFolder(_) => {
-            hints.extend([
-                ("Shift+\u{21B5}", "New window"),
-                REVEAL,
-                COPY_PATH,
-                FAVORITE,
-            ]);
+            hints.push(("Shift+\u{21B5}", "New window"));
+            if revealable {
+                hints.push(REVEAL);
+            }
+            hints.extend([COPY_PATH, FAVORITE]);
         }
         Action::LaunchApp | Action::OpenWithDefaultHandler => {
-            hints.extend([
-                ("Ctrl+Alt+\u{21B5}", "As admin"),
-                REVEAL,
-                COPY_PATH,
-                FAVORITE,
-            ]);
+            if super::operations::is_elevatable_entry(entry) {
+                hints.push(("Ctrl+Alt+\u{21B5}", "As admin"));
+            }
+            if revealable {
+                hints.push(REVEAL);
+            }
+            hints.extend([COPY_PATH, FAVORITE]);
         }
         Action::OpenEditorWorkspace(_, uri, _) if uri.starts_with("vscode-remote://") => {
             hints.push(("Ctrl+C", "Copy URI"));
@@ -81,7 +82,10 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
         | Action::ReplaceQuery(_)
             if has_path =>
         {
-            hints.extend([REVEAL, COPY_PATH]);
+            if revealable {
+                hints.push(REVEAL);
+            }
+            hints.push(COPY_PATH);
         }
         Action::CopyResult => hints.push(("Ctrl+C", "Copy")),
         _ => {}

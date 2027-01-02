@@ -89,7 +89,14 @@ pub(super) fn position_window(window: HWND, rows_height: i32, dpi: u32) {
         if GetMonitorInfoW(monitor, &mut info).as_bool() {
             work = info.rcWork;
         } else {
-            let _ = GetClientRect(window, &mut work);
+            // 元のモニターが切断された場合などは対象モニターへ落とす (#311)
+            let fallback = target_monitor();
+            if GetMonitorInfoW(fallback, &mut info).as_bool() {
+                work = info.rcWork;
+                STATE.with(|state| state.borrow_mut().shown_monitor = Some(fallback));
+            } else {
+                let _ = GetClientRect(window, &mut work);
+            }
         }
         let target = launcher_rect(work, rows_height, dpi);
         // 打鍵のたびに呼ばれ、件数が同じなら位置も大きさも変わらない。

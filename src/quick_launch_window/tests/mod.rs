@@ -9,3 +9,4 @@ mod path_browse_test;
 mod row_detail_test;
 mod search_test;
 mod window_switch_test;
+mod window_ui_fixes_test;

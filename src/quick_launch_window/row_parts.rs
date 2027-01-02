@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject, SetBkMode, SetTextCharacterExtra, SetTextColor, TRANSPARENT,
 };
 
-use super::draw::{draw_text, draw_text_centered, measured_width};
+use super::draw::{draw_text, draw_text_centered, draw_text_centered_ellipsis, measured_width};
 use super::layout::scale;
 use super::{HEADER_RULE, HEADER_TEXT, ICON_LEFT, TAG_RIGHT, TEXT_MUTED};
 
@@ -101,9 +101,27 @@ pub(super) unsafe fn draw_tag(
     font: HFONT,
     style: TagStyle,
 ) -> i32 {
+    unsafe { draw_tag_inner(hdc, label, left, None, row, dpi, font, style) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_tag_inner(
+    hdc: HDC,
+    label: &str,
+    left: i32,
+    max_width: Option<i32>,
+    row: RECT,
+    dpi: u32,
+    font: HFONT,
+    style: TagStyle,
+) -> i32 {
     unsafe {
         let old_font = SelectObject(hdc, font.into());
-        let width = tag_width(hdc, label, &row, dpi);
+        let raw_width = tag_width(hdc, label, &row, dpi);
+        let width = match max_width {
+            Some(max) => raw_width.min(max).max(0),
+            None => raw_width,
+        };
         let height = scale(20, dpi);
         let top = row.top + (row.bottom - row.top - height) / 2;
         let mut rect = RECT {
@@ -133,7 +151,17 @@ pub(super) unsafe fn draw_tag(
 
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, style.text);
-        draw_text_centered(hdc, label, &mut rect);
+        if max_width.is_some() {
+            let pad = scale(7, dpi);
+            let mut text_rect = RECT {
+                left: rect.left + pad,
+                right: (rect.right - pad).max(rect.left + pad),
+                ..rect
+            };
+            draw_text_centered_ellipsis(hdc, label, &mut text_rect);
+        } else {
+            draw_text_centered(hdc, label, &mut rect);
+        }
         SelectObject(hdc, old_font);
         rect.right
     }
@@ -154,7 +182,29 @@ pub(super) unsafe fn draw_tag_right_aligned(
         let width = tag_width(hdc, label, &row, dpi);
         SelectObject(hdc, old_font);
         let left = right - width;
-        draw_tag(hdc, label, left, row, dpi, font, style);
+        draw_tag_inner(hdc, label, left, None, row, dpi, font, style);
+        left
+    }
+}
+
+/// 最大幅制限付きで角丸タグを右揃え描画し、超過分を `DT_END_ELLIPSIS` で省略する (#313)。
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn draw_tag_right_aligned_capped(
+    hdc: HDC,
+    label: &str,
+    right: i32,
+    max_width: i32,
+    row: RECT,
+    dpi: u32,
+    font: HFONT,
+    style: TagStyle,
+) -> i32 {
+    unsafe {
+        let old_font = SelectObject(hdc, font.into());
+        let width = tag_width(hdc, label, &row, dpi).min(max_width).max(0);
+        SelectObject(hdc, old_font);
+        let left = right - width;
+        draw_tag_inner(hdc, label, left, Some(max_width), row, dpi, font, style);
         left
     }
 }

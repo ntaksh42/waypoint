@@ -61,7 +61,12 @@ fn passive_index_refreshes_keep_pending_and_displayed_azure_live_searches() {
                     azure_work_item_reply_id: 7,
                     azure_live_shown: shown,
                     results: vec![result.clone()],
-                    pending_window_closes: vec![window.0 as isize],
+                    pending_window_closes: vec![
+                        super::super::window_close::PendingWindowClose::new(
+                            window.0 as isize,
+                            None,
+                        ),
+                    ],
                     ..State::default()
                 };
             });
@@ -101,7 +106,10 @@ fn passive_index_refreshes_keep_the_current_everything_query_and_results() {
                 everything_active: true,
                 everything_reply_id: 100,
                 results: vec![result.clone()],
-                pending_window_closes: vec![window.0 as isize],
+                pending_window_closes: vec![super::super::window_close::PendingWindowClose::new(
+                    window.0 as isize,
+                    None,
+                )],
                 ..State::default()
             };
         });

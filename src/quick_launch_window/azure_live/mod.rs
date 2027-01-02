@@ -224,6 +224,19 @@ pub(super) fn apply_live_results(
     (labels, rows, state.empty_message.clone())
 }
 
+pub(super) fn show_disabled_message(
+    state: &RefCell<State>,
+    list: windows::Win32::Foundation::HWND,
+) {
+    const MESSAGE: &str = "Azure DevOps search is disabled in Settings.";
+    {
+        let mut state = state.borrow_mut();
+        state.empty_message = Some(MESSAGE.to_string());
+        state.rows = vec![RowKind::Message];
+    }
+    populate_empty_message(list, Some(MESSAGE));
+}
+
 pub(super) fn set_azure_empty_message(message: &str) {
     let outcome = STATE.with(|state| {
         let mut state = state.borrow_mut();

@@ -17,16 +17,23 @@ use crate::quick_launch::{Action, Entry};
 pub(super) fn read_text(hwnd: HWND) -> String {
     unsafe {
         let length = GetWindowTextLengthW(hwnd);
+        if length <= 0 {
+            return String::new();
+        }
         let mut text = vec![0u16; length as usize + 1];
         let copied = GetWindowTextW(hwnd, &mut text);
-        String::from_utf16_lossy(&text[..copied as usize])
+        if copied <= 0 {
+            return String::new();
+        }
+        let len = (copied as usize).min(text.len());
+        String::from_utf16_lossy(&text[..len])
     }
 }
 
 /// カーソル直前の単語の開始位置を返す。
 /// 「単語」は空白の連続とそれ以外の連続の境界で区切る単純な定義。
 pub(super) fn word_start_before(text: &[u16], cursor: usize) -> usize {
-    let mut start = cursor;
+    let mut start = cursor.min(text.len());
     while start > 0 && text[start - 1] == b' ' as u16 {
         start -= 1;
     }
@@ -150,13 +157,25 @@ pub(super) fn next_selectable_row(rows: &[RowKind], current: usize, delta: isize
         return None;
     }
     let step = if delta < 0 { -1isize } else { 1isize };
-    let mut next = current.saturating_add_signed(delta).min(rows.len() - 1);
+    let landing = current.saturating_add_signed(delta).min(rows.len() - 1);
+    let mut next = landing;
     while !matches!(rows.get(next), Some(RowKind::Item(_))) {
-        let stepped = next.checked_add_signed(step)?;
-        if stepped >= rows.len() {
-            return None;
+        match next.checked_add_signed(step).filter(|&i| i < rows.len()) {
+            Some(stepped) => next = stepped,
+            None => {
+                // 先頭・末尾が非項目行で外側が境界に当たったら、内側へ戻って最寄りの項目行を探す (#250)
+                let mut back = landing;
+                loop {
+                    back = back.checked_add_signed(-step)?;
+                    if back >= rows.len() || back == current {
+                        return None;
+                    }
+                    if matches!(rows.get(back), Some(RowKind::Item(_))) {
+                        return Some(back);
+                    }
+                }
+            }
         }
-        next = stepped;
     }
     Some(next)
 }
@@ -314,7 +333,7 @@ pub(super) fn queue_selected_elevated() {
         let state = state.borrow();
         current_selection(state.list)
             .and_then(|row| entry_at_row(&state, row))
-            .is_some_and(|entry| is_elevatable(&entry.action))
+            .is_some_and(|entry| super::operations::is_elevatable_entry(&entry))
     });
     // 旗は必ずここで入れ替える。`queue_selected` は候補が無いときと
     // ReplaceQuery / Azure ライブ検索のとき `pending` を立てずに戻るため、
@@ -407,9 +426,7 @@ pub(super) fn reveal_selected_in_explorer() {
     let Some(entry) = selected_entry() else {
         return;
     };
-    if entry.path.is_empty()
-        || matches!(&entry.action, Action::OpenEditorWorkspace(_, uri, _) if uri.starts_with("vscode-remote://"))
-    {
+    if !super::operations::is_revealable(&entry) {
         return;
     }
     let (window, owner) = STATE.with(|state| {

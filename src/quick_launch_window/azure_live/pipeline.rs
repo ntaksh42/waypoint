@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::super::search::{next_azure_reply_id, populate_empty_message, populate_list};
 use super::super::{MAX_LIST_RESULTS, RowKind, STATE, State, WM_QUICK_LAUNCH_AZURE_RESULTS};
 use super::{
-    LiveSearchKind, apply_live_results, invalidate_azure_live_searches, set_azure_empty_message,
+    LiveSearchKind, apply_live_results, invalidate_azure_live_searches, show_disabled_message,
 };
 use crate::quick_launch::Entry;
 
@@ -42,6 +42,17 @@ pub(in crate::quick_launch_window) fn start_azure_pipeline_live_search(
     filter: crate::quick_launch::PipelineFilter,
     query: &str,
 ) -> bool {
+    let (list, window, settings) = {
+        let state = state.borrow();
+        (state.list, state.window, state.azure_devops.clone())
+    };
+    let (Some(list), Some(window)) = (list, window) else {
+        return false;
+    };
+    if !settings.enabled {
+        show_disabled_message(state, list);
+        return false;
+    }
     let key = format!("pipeline:{filter:?}:{}", query.trim());
     if !state.borrow_mut().azure_live_search_gate.try_start(
         LiveSearchKind::Pipelines,
@@ -50,7 +61,7 @@ pub(in crate::quick_launch_window) fn start_azure_pipeline_live_search(
     ) {
         return false;
     }
-    let (window, reply_id, settings) = {
+    let (reply_id, progress) = {
         let mut state = state.borrow_mut();
         // 集約モード (`az <query>`) では 3 種を同時に投げるので、他種別の
         // 実行中フラグや到着済みの結果を潰してはいけない
@@ -62,42 +73,16 @@ pub(in crate::quick_launch_window) fn start_azure_pipeline_live_search(
         state.azure_pipeline_reply_id = next_azure_reply_id(state.azure_pipeline_reply_id);
         // 集約モードでは 3 種の進捗を 1 行にまとめる (種別ごとの文言で
         // 上書きし合うと、どの検索が走っているか読めなくなる)
-        state.empty_message = Some(if state.azure_live_combined.is_some() {
+        let message = if state.azure_live_combined.is_some() {
             "Searching Azure DevOps…".to_string()
         } else {
             "Searching Azure DevOps pipelines…".to_string()
-        });
+        };
+        state.empty_message = Some(message.clone());
         state.rows = vec![RowKind::Message];
-        (
-            state.window,
-            state.azure_pipeline_reply_id,
-            state.azure_devops.clone(),
-        )
+        (state.azure_pipeline_reply_id, message)
     };
-    let Some(list) = STATE.with(|state| state.borrow().list) else {
-        state
-            .borrow_mut()
-            .azure_live_search_gate
-            .finish(LiveSearchKind::Pipelines, Instant::now());
-        return false;
-    };
-    let progress = STATE.with(|state| state.borrow().empty_message.clone());
-    populate_empty_message(list, progress.as_deref());
-    let Some(window) = window else {
-        state
-            .borrow_mut()
-            .azure_live_search_gate
-            .finish(LiveSearchKind::Pipelines, Instant::now());
-        return false;
-    };
-    if !settings.enabled {
-        state
-            .borrow_mut()
-            .azure_live_search_gate
-            .finish(LiveSearchKind::Pipelines, Instant::now());
-        set_azure_empty_message("Azure DevOps search is disabled in Settings.");
-        return false;
-    }
+    populate_empty_message(list, Some(&progress));
     crate::azure_devops::search_pipelines_live_async(
         settings,
         filter,
@@ -118,6 +103,9 @@ pub(in crate::quick_launch_window) fn accepts_azure_pipeline_reply(
 }
 
 pub(in crate::quick_launch_window) fn handle_azure_pipeline_results(reply_id: u32) {
+    if super::super::action_menu::defer_azure_reply(LiveSearchKind::Pipelines, reply_id) {
+        return;
+    }
     let Some(reply) = crate::azure_devops::take_pipeline_results(reply_id) else {
         return;
     };

@@ -116,10 +116,9 @@ pub(super) fn update_results(state: &RefCell<State>) {
     let is_path = crate::quick_launch::normalize_path_input(&query).is_some();
     let calculation = crate::quick_launch::calc_entry(&query);
     let is_calculation = calculation.is_some();
-    let (list, labels, rows, copy_feedback_cleared, window, dpi) = {
+    let (list, labels, rows, copy_feedback_cleared, relayout, window, dpi) = {
         let mut state = state.borrow_mut();
-        // プレフィックスを外れたら、遅れて届く Everything の応答を無視させる
-        state.everything_active = false;
+        let relayout = super::dispatch::set_everything_active(&mut state, false);
         state.empty_message = None;
         // COPIED バッジは update_badge のプレフィックスバッジ変化検知の
         // 対象外なので、ここで変化を見て自前で再描画要求しないと、次に
@@ -288,11 +287,15 @@ pub(super) fn update_results(state: &RefCell<State>) {
             labels,
             rows,
             copy_feedback_cleared,
+            relayout,
             state.window,
             state.dpi,
         )
     }; // ← ここで借用が切れる。以降の再入は borrow() できる
 
+    if let Some(window) = relayout {
+        super::dispatch::layout_edit(window);
+    }
     if copy_feedback_cleared {
         invalidate_search_bar(window, dpi);
     }
@@ -341,9 +344,9 @@ fn azure_cache_notice(query: &str) -> Option<&'static str> {
 /// 空の検索語 (`f ` だけ) はクエリを送らない — 全件検索は重く、
 /// タイプの途中で毎回投げると Everything 側の応答待ちが積み上がる。
 pub(super) fn start_everything_query(state: &RefCell<State>, text: &str) {
-    let (window, list, enabled, flags, reply_id) = {
+    let (window, list, enabled, flags, reply_id, relayout) = {
         let mut state = state.borrow_mut();
-        state.everything_active = true;
+        let relayout = super::dispatch::set_everything_active(&mut state, true);
         state.previous_query = None;
         state.highlight_term.clear();
         state.results.clear();
@@ -355,8 +358,12 @@ pub(super) fn start_everything_query(state: &RefCell<State>, text: &str) {
             state.everything_enabled,
             state.everything_flags,
             state.everything_reply_id,
+            relayout,
         )
     };
+    if let Some(window) = relayout {
+        super::dispatch::layout_edit(window);
+    }
     if let Some(list) = list {
         populate_list(list, &[], &[]);
     }
