@@ -22,12 +22,14 @@ public sealed class EdgeBridge : IBookmarkConnection
     private readonly string _pipeName;
     private readonly Dictionary<string, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly Dictionary<string, TaskCompletionSource<BookmarkSnapshot>> _snapshotRequests = new();
+    private readonly Dictionary<string, TaskCompletionSource<BookmarkSnapshot>> _legacySnapshotRequests = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private NamedPipeServerStream? _current;
+    private volatile NamedPipeServerStream? _current;
     private int _commandCount;
     private bool _correlatesSnapshots;
+    private long _lastSnapshotSeq = -1;
 
-    public EdgeBridge(ILog log) : this(log, ProtocolConstants.PipeName) { }
+    public EdgeBridge(ILog log) : this(log, ProtocolConstants.CurrentUserPipeName()) { }
 
     internal EdgeBridge(ILog log, string pipeName)
     {
@@ -48,12 +50,16 @@ public sealed class EdgeBridge : IBookmarkConnection
         while (!ct.IsCancellationRequested)
         {
             var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 1,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             try { await pipe.WaitForConnectionAsync(ct); }
             catch (OperationCanceledException) { pipe.Dispose(); break; }
 
+            lock (_snapshotRequests)
+            {
+                _correlatesSnapshots = false;
+                _lastSnapshotSeq = -1;
+            }
             _current = pipe;
-            _correlatesSnapshots = false;
             _log.Info("host connected");
             ConnectionChanged?.Invoke(true);
             try
@@ -77,15 +83,13 @@ public sealed class EdgeBridge : IBookmarkConnection
         var pipe = _current ?? throw new IOException("Edge is disconnected.");
         var requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<BookmarkSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var correlated = _correlatesSnapshots;
-        // 更新前の拡張は reqId を返さないため、要求を送った後に届く一覧を受け取る。
-        void ReceiveLegacySnapshot(BookmarkSnapshot snapshot) => completion.TrySetResult(snapshot);
         lock (_snapshotRequests)
         {
             if (!ReferenceEquals(pipe, _current)) throw new IOException("Edge disconnected during refresh.");
             _snapshotRequests[requestId] = completion;
+            // 更新前の拡張は reqId を返さないため、要求を送った後に届く非相関の一覧を受け取る。
+            if (!_correlatesSnapshots) _legacySnapshotRequests[requestId] = completion;
         }
-        if (!correlated) SnapshotReceived += ReceiveLegacySnapshot;
         try
         {
             await SendAsync(pipe, new { type = "requestSnapshot", reqId = requestId }, ct);
@@ -95,8 +99,11 @@ public sealed class EdgeBridge : IBookmarkConnection
         }
         finally
         {
-            lock (_snapshotRequests) _snapshotRequests.Remove(requestId);
-            if (!correlated) SnapshotReceived -= ReceiveLegacySnapshot;
+            lock (_snapshotRequests)
+            {
+                _snapshotRequests.Remove(requestId);
+                _legacySnapshotRequests.Remove(requestId);
+            }
         }
     }
 
@@ -139,10 +146,13 @@ public sealed class EdgeBridge : IBookmarkConnection
 
     private async Task<JsonElement> CommandAsync(NamedPipeServerStream pipe, string op, object args)
     {
-        if (!ReferenceEquals(pipe, _current)) throw new IOException("The bookmark connection changed.");
         var requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_pending) _pending[requestId] = completion;
+        lock (_pending)
+        {
+            if (!ReferenceEquals(pipe, _current)) throw new IOException("The bookmark connection changed.");
+            _pending[requestId] = completion;
+        }
         try
         {
             await SendAsync(pipe, new { type = "command", reqId = requestId, op, args });
@@ -185,22 +195,71 @@ public sealed class EdgeBridge : IBookmarkConnection
                     _log.Error("Ignored an invalid bookmark snapshot.");
                     return;
                 }
+                var hasReqId = message.TryGetProperty("reqId", out var id) && id.ValueKind != JsonValueKind.Null;
+                var messageCorrelates = message.TryGetProperty("correlatesSnapshots", out var capability)
+                    && capability.ValueKind == JsonValueKind.True;
+                long seq = -1;
+                var hasSeq = message.TryGetProperty("seq", out var seqElement)
+                    && seqElement.ValueKind == JsonValueKind.Number
+                    && seqElement.TryGetInt64(out seq);
+
                 TaskCompletionSource<BookmarkSnapshot>? waiting = null;
-                // ホストは編集画面の再起動をまたぐため、現在の要求に対応しない応答は捨てる。
-                if (message.TryGetProperty("reqId", out var id) && id.ValueKind != JsonValueKind.Null)
+                List<TaskCompletionSource<BookmarkSnapshot>>? legacyWaiters = null;
+                var stale = false;
+                lock (_snapshotRequests)
                 {
-                    if (id.ValueKind != JsonValueKind.String || id.GetString() is not { } snapshotId) return;
-                    lock (_snapshotRequests)
+                    // ホストは編集画面の再起動をまたぐため、現在の要求に対応しない応答は捨てる。
+                    if (hasReqId)
                     {
+                        if (id.ValueKind != JsonValueKind.String || id.GetString() is not { } snapshotId) return;
                         if (!_snapshotRequests.Remove(snapshotId, out waiting)) return;
+                        _legacySnapshotRequests.Remove(snapshotId);
+                    }
+                    if (hasSeq && seq <= _lastSnapshotSeq)
+                    {
+                        stale = true;
+                    }
+                    else
+                    {
+                        if (hasSeq) _lastSnapshotSeq = seq;
+                        _correlatesSnapshots = messageCorrelates;
+                        if (!hasReqId && !messageCorrelates && _legacySnapshotRequests.Count > 0)
+                        {
+                            legacyWaiters = _legacySnapshotRequests.Values.ToList();
+                            _legacySnapshotRequests.Clear();
+                            foreach (var key in _snapshotRequests.Where(kv => legacyWaiters.Contains(kv.Value)).Select(kv => kv.Key).ToList())
+                                _snapshotRequests.Remove(key);
+                        }
                     }
                 }
+                if (stale)
+                {
+                    // 自分の要求より新しい一覧が既に届いていれば、要求元を止めずに新しい方を返す
+                    waiting?.TrySetResult(LatestSnapshot ?? snapshot);
+                    return;
+                }
                 LatestSnapshot = snapshot;
-                _correlatesSnapshots = message.TryGetProperty("correlatesSnapshots", out var capability)
-                    && capability.ValueKind == JsonValueKind.True;
                 _log.Info($"snapshot: roots={snapshot.Tree.Roots.Count}");
                 SnapshotReceived?.Invoke(snapshot);
+                if (legacyWaiters is not null)
+                    foreach (var waiter in legacyWaiters) waiter.TrySetResult(snapshot);
                 waiting?.TrySetResult(snapshot);
+                break;
+
+            case "snapshotError":
+                if (!message.TryGetProperty("reqId", out var failedId) || failedId.ValueKind != JsonValueKind.String
+                    || failedId.GetString() is not { } failedSnapshotId)
+                    return;
+                TaskCompletionSource<BookmarkSnapshot>? failedWaiting;
+                lock (_snapshotRequests)
+                {
+                    if (!_snapshotRequests.Remove(failedSnapshotId, out failedWaiting)) return;
+                    _legacySnapshotRequests.Remove(failedSnapshotId);
+                }
+                var snapshotErrorMessage = message.TryGetProperty("error", out var snapshotError)
+                    && snapshotError.ValueKind == JsonValueKind.String
+                    ? snapshotError.GetString() : "Failed to read bookmarks from Edge.";
+                failedWaiting.TrySetException(new InvalidOperationException(snapshotErrorMessage));
                 break;
 
             case "result":
@@ -238,13 +297,26 @@ public sealed class EdgeBridge : IBookmarkConnection
         {
             foreach (var p in _snapshotRequests.Values) p.TrySetException(error);
             _snapshotRequests.Clear();
+            foreach (var p in _legacySnapshotRequests.Values) p.TrySetException(error);
+            _legacySnapshotRequests.Clear();
         }
     }
 
     private async Task SendAsync(Stream stream, object message, CancellationToken ct = default)
     {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(message, _jsonOptions);
         await _writeLock.WaitAsync(ct);
-        try { await Framing.WriteFrameAsync(stream, JsonSerializer.SerializeToUtf8Bytes(message, _jsonOptions), ct); }
+        try
+        {
+            // フレーム途中でキャンセルすると同期が崩れるため、書き込み自体は要求単位の ct では止めない
+            await Framing.WriteFrameAsync(stream, bytes, CancellationToken.None);
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException)
+        {
+            // 途中まで書かれたパイプを残さないよう閉じる
+            stream.Dispose();
+            throw;
+        }
         finally { _writeLock.Release(); }
     }
 }

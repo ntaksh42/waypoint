@@ -29,7 +29,10 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
 
     private BookmarkTree _tree = BookmarkTree.Empty;
     private BookmarkSnapshot? _displayedSnapshot;
+    private BookmarkSnapshot? _pendingSnapshot;
     private bool _hasConnectionSnapshot;
+    private bool _initialSnapshotHandled;
+    private bool _isEditingCell;
     private int _connectionEpoch;
     private int _snapshotConnectionEpoch;
     private bool _isConnected;
@@ -70,7 +73,7 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         MoveDownCommand = AddAsync(() => NudgeAsync(1), () => CanEdit && _selectedRowCount > 0);
         RemoveDuplicatesCommand = AddAsync(RemoveDuplicatesAsync, () => CanEdit);
         OpenUrlsCommand = Add(new RelayCommand(OpenSelectedUrls, () => _selectedRowCount > 0));
-        OpenBackupFolderCommand = Add(new RelayCommand(() => dialogs.OpenFolder(backups.Directory)));
+        OpenBackupFolderCommand = Add(new RelayCommand(OpenBackupFolder));
         ClearFilterCommand = Add(new RelayCommand(ClearFilter));
 
         connection.ConnectionChanged += connected => ui.Post(() => OnConnectionChanged(connected));
@@ -208,6 +211,9 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         {
             _connectionEpoch++;
             _hasConnectionSnapshot = false;
+            _initialSnapshotHandled = false;
+            _isEditingCell = false;
+            _pendingSnapshot = null;
             // 次の接続は別の Edge プロファイルかもしれない。
             _undoStack.Clear();
             _restoredIds = new();
@@ -216,14 +222,36 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
         UpdateStatus();
     }
 
+    public void BeginCellEdit() => _isEditingCell = true;
+
+    public void EndCellEdit()
+    {
+        if (!_isEditingCell) return;
+        _isEditingCell = false;
+        if (_pendingSnapshot is not { } pending) return;
+        _pendingSnapshot = null;
+        if (!ReferenceEquals(_displayedSnapshot, pending)) ApplySnapshot(pending);
+    }
+
     private void OnSnapshot(BookmarkSnapshot snapshot)
     {
+        if (_isEditingCell)
+        {
+            _pendingSnapshot = snapshot;
+            return;
+        }
         if (ReferenceEquals(_displayedSnapshot, snapshot)) return;
-        var first = _displayedSnapshot is null;
+        ApplySnapshot(snapshot);
+    }
+
+    private void ApplySnapshot(BookmarkSnapshot snapshot)
+    {
+        var firstForConnection = !_initialSnapshotHandled;
+        _initialSnapshotHandled = true;
         _displayedSnapshot = snapshot;
         _snapshotConnectionEpoch = _connectionEpoch;
         _tree = snapshot.Tree;
-        if (first)
+        if (firstForConnection)
         {
             _backups.Save(snapshot.RawJson);
             foreach (var root in _tree.Roots) _expandedFolderIds.Add(root.Id);
@@ -299,7 +327,10 @@ internal sealed partial class BookmarkEditorViewModel : ViewModelBase
             var isDuplicate = !string.IsNullOrWhiteSpace(node.Url) && urlCounts.GetValueOrDefault(DuplicateFinder.KeyOf(node.Url)) > 1;
             if (_duplicatesOnly && !isDuplicate) continue;
             if (words.Length > 0 && !Matches(node, words)) continue;
-            Rows.Add(new RowViewModel(node, _snapshotConnectionEpoch, isDuplicate, OnRowSelectionChanged) { IsSelected = keep.Contains(node.Id) });
+            Rows.Add(new RowViewModel(node, _snapshotConnectionEpoch, _displayedSnapshot, isDuplicate, OnRowSelectionChanged)
+            {
+                IsSelected = keep.Contains(node.Id),
+            });
         }
         _isRebuilding = false;
 

@@ -67,6 +67,7 @@
 
             <TreeView x:Name="FolderTree" Grid.Column="0" AllowDrop="True" ItemsSource="{Binding FolderRoots}"
                       PreviewMouseLeftButtonDown="FolderTree_PreviewMouseLeftButtonDown"
+                      PreviewMouseLeftButtonUp="FolderTree_PreviewMouseLeftButtonUp"
                       PreviewMouseMove="FolderTree_PreviewMouseMove"
                       DragOver="FolderTree_DragOver" Drop="FolderTree_Drop">
                 <TreeView.Resources>
@@ -98,13 +99,12 @@
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
                       AlternatingRowBackground="#F4F6F8" EnableRowVirtualization="False"
                       IsReadOnly="{Binding IsReadOnly}"
+                      BeginningEdit="RowList_BeginningEdit"
                       CellEditEnding="RowList_CellEditEnding"
+                      PreviewKeyDown="RowList_PreviewKeyDown"
                       PreviewMouseLeftButtonDown="RowList_PreviewMouseLeftButtonDown"
                       PreviewMouseLeftButtonUp="RowList_PreviewMouseLeftButtonUp"
                       PreviewMouseMove="RowList_PreviewMouseMove">
-                <DataGrid.InputBindings>
-                    <KeyBinding Key="Delete" Command="{Binding DeleteRowsCommand}" />
-                </DataGrid.InputBindings>
                 <DataGrid.RowStyle>
                     <Style TargetType="DataGridRow">
                         <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />

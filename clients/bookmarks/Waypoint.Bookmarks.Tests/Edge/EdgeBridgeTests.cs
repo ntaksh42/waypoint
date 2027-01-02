@@ -269,4 +269,156 @@ public class EdgeBridgeTests
             await running;
         }
     }
+
+    [Fact]
+    public async Task Out_of_order_unsolicited_snapshots_do_not_overwrite_newer_state()
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var titles = new ConcurrentQueue<string>();
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.SnapshotReceived += snapshot =>
+        {
+            var title = Assert.Single(snapshot.Tree.Roots).Title;
+            titles.Enqueue(title);
+            if (title == "seq-3") second.TrySetResult();
+        };
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+
+            await Send(2, "seq-2");
+            await Send(1, "seq-1");
+            await Send(3, "seq-3");
+            await second.Task.WaitAsync(timeout.Token);
+
+            Assert.Equal(new[] { "seq-2", "seq-3" }, titles.ToArray());
+            Assert.Equal("seq-3", Assert.Single(bridge.LatestSnapshot!.Tree.Roots).Title);
+
+            Task Send(long seq, string title) => Framing.WriteFrameAsync(client,
+                JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    type = "snapshot", seq, correlatesSnapshots = true,
+                    tree = new[] { new { id = "1", title } },
+                }), timeout.Token);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
+
+    [Fact]
+    public async Task A_correlated_unsolicited_snapshot_does_not_resolve_a_refresh_before_the_first_snapshot()
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+
+            var refresh = bridge.RequestSnapshotAsync(timeout.Token);
+            var bytes = await Framing.ReadFrameAsync(client, timeout.Token);
+            using var request = JsonDocument.Parse(bytes!);
+            var requestId = request.RootElement.GetProperty("reqId").GetString()!;
+
+            await Framing.WriteFrameAsync(client, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "snapshot", seq = 1, correlatesSnapshots = true,
+                tree = new[] { new { id = "1", title = "unsolicited" } },
+            }), timeout.Token);
+            await Framing.WriteFrameAsync(client, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "snapshot", reqId = requestId, seq = 2, correlatesSnapshots = true,
+                tree = new[] { new { id = "1", title = "requested" } },
+            }), timeout.Token);
+
+            var snapshot = await refresh.WaitAsync(timeout.Token);
+            Assert.Equal("requested", Assert.Single(snapshot.Tree.Roots).Title);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
+
+    [Fact]
+    public async Task A_snapshot_error_fails_the_matching_refresh_request()
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+
+            var refresh = bridge.RequestSnapshotAsync(timeout.Token);
+            var bytes = await Framing.ReadFrameAsync(client, timeout.Token);
+            using var request = JsonDocument.Parse(bytes!);
+            var requestId = request.RootElement.GetProperty("reqId").GetString()!;
+
+            await Framing.WriteFrameAsync(client, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "snapshotError", reqId = requestId, error = "message too large",
+            }), timeout.Token);
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => refresh);
+            Assert.Equal("message too large", error.Message);
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
+
+    [Fact]
+    public async Task A_cancelled_refresh_request_leaves_pipe_framing_intact()
+    {
+        var name = "waypoint-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bridge = new EdgeBridge(NullLog.Instance, name);
+        var running = bridge.RunAsync(timeout.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            Assert.NotNull(await Framing.ReadFrameAsync(client, timeout.Token));
+
+            using (var cancelImmediately = new CancellationTokenSource())
+            {
+                cancelImmediately.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => bridge.RequestSnapshotAsync(cancelImmediately.Token));
+            }
+
+            var create = bridge.CreateAsync("1", "After cancel", "https://example.test", null);
+            var frame = await Framing.ReadFrameAsync(client, timeout.Token);
+            using var doc = JsonDocument.Parse(frame!);
+            Assert.Equal("command", doc.RootElement.GetProperty("type").GetString());
+            var id = doc.RootElement.GetProperty("reqId").GetString()!;
+            await Framing.WriteFrameAsync(client,
+                JsonSerializer.SerializeToUtf8Bytes(new { type = "result", reqId = id, ok = true, id = "new-1" }),
+                timeout.Token);
+            Assert.Equal("new-1", await create.WaitAsync(timeout.Token));
+        }
+        finally
+        {
+            timeout.Cancel();
+            await running;
+        }
+    }
 }

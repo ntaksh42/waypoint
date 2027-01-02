@@ -2,14 +2,19 @@ using Waypoint.Bookmarks.Core.Bookmarks;
 
 namespace Waypoint.Bookmarks.Core.Editing;
 
-/// <summary>同じ URL のお気に入りを見つける。ホスト名の大小文字と、クエリやフラグメントを伴わない末尾の「/」を無視する。</summary>
+/// <summary>同じ URL のお気に入りを見つける。http/https ではホスト名の大小文字と、クエリやフラグメントを伴わない単一の末尾「/」を無視する。</summary>
 public static class DuplicateFinder
 {
     public static string KeyOf(string url)
     {
-        var key = url.Trim();
-        if (Uri.TryCreate(key, UriKind.Absolute, out var parsed)) key = parsed.AbsoluteUri;
-        return key.Contains('?') || key.Contains('#') ? key : key.TrimEnd('/');
+        var trimmed = url.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed)) return trimmed;
+
+        var key = parsed.AbsoluteUri;
+        if (parsed.Scheme is not ("http" or "https")) return key;
+        if (parsed.Query.Length > 0 || parsed.Fragment.Length > 0 || trimmed.Contains('?') || trimmed.Contains('#'))
+            return key;
+        return key.EndsWith('/') && !key.EndsWith("//", StringComparison.Ordinal) ? key[..^1] : key;
     }
 
     /// <summary>URL ごとの件数。URL が空のお気に入りは数えない。</summary>

@@ -20,12 +20,21 @@ internal sealed partial class BookmarkEditorWindow : Window
     private int? _activeDragEpoch;
     private bool _rowDragPending;
     private FolderViewModel? _folderDragCandidate;
+    private int _editVersion;
 
     public BookmarkEditorWindow(BookmarkEditorViewModel viewModel)
     {
         InitializeComponent();
         DataContext = _viewModel = viewModel;
         PreviewKeyDown += OnPreviewKeyDown;
+        Deactivated += (_, _) => ClearPendingDrag();
+        LostMouseCapture += (_, _) => ClearPendingDrag();
+    }
+
+    private void ClearPendingDrag()
+    {
+        _folderDragCandidate = null;
+        _rowDragPending = false;
     }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -36,14 +45,43 @@ internal sealed partial class BookmarkEditorWindow : Window
         e.Handled = true;
     }
 
+    internal static bool ShouldHandleDeleteKey(Key key, ModifierKeys modifiers, bool editingTextBox) =>
+        key == Key.Delete && modifiers == ModifierKeys.None && !editingTextBox;
+
+    private void RowList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var editingTextBox = FindAncestor<TextBox>(e.OriginalSource as DependencyObject) is not null
+            || Keyboard.FocusedElement is TextBox;
+        if (!ShouldHandleDeleteKey(e.Key, Keyboard.Modifiers, editingTextBox)) return;
+        if (!_viewModel.DeleteRowsCommand.CanExecute(null)) return;
+        _viewModel.DeleteRowsCommand.Execute(null);
+        e.Handled = true;
+    }
+
     // ---- セルの編集 ----
+
+    private void RowList_BeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
+    {
+        _editVersion++;
+        _viewModel.BeginCellEdit();
+    }
 
     private async void RowList_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
+        var version = _editVersion;
         if (e.EditAction != DataGridEditAction.Commit || e.Row.Item is not RowViewModel row || e.EditingElement is not TextBox box)
+        {
+            await Task.Yield();
+            if (version == _editVersion) _viewModel.EndCellEdit();
             return;
+        }
 
-        if (ColumnEditsTitle(e.Column) is not { } isTitleColumn) return;
+        if (ColumnEditsTitle(e.Column) is not { } isTitleColumn)
+        {
+            await Task.Yield();
+            if (version == _editVersion) _viewModel.EndCellEdit();
+            return;
+        }
         var text = box.Text;
         if (!_viewModel.TryValidateEdit(isTitleColumn, text))
         {
@@ -51,8 +89,9 @@ internal sealed partial class BookmarkEditorWindow : Window
             return;
         }
 
-        // 編集の確定処理が終わってから、読み取り専用の切り替えを伴う書き込みを始める
+        // 編集の確定処理が終わってから、保留中のスナップショット反映と読み取り専用の切り替えを伴う書き込みを始める
         await Task.Yield();
+        if (version == _editVersion) _viewModel.EndCellEdit();
         await _viewModel.CommitEditAsync(row, isTitleColumn, text);
     }
 
@@ -109,6 +148,9 @@ internal sealed partial class BookmarkEditorWindow : Window
         _dragOriginEpoch = _viewModel.DragConnectionEpoch;
         _folderDragCandidate = FolderAt(e.OriginalSource);
     }
+
+    private void FolderTree_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e) =>
+        _folderDragCandidate = null;
 
     private void FolderTree_PreviewMouseMove(object sender, MouseEventArgs e)
     {
