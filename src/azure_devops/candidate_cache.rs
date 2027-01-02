@@ -157,6 +157,14 @@ fn read_candidate_groups(
     connection: &rusqlite::Connection,
     settings: &AzureDevOpsSettings,
 ) -> ((Vec<Candidate>, Vec<Candidate>), bool) {
+    read_candidate_groups_with_identity(connection, settings, read_identity)
+}
+
+fn read_candidate_groups_with_identity(
+    connection: &rusqlite::Connection,
+    settings: &AzureDevOpsSettings,
+    identity_for: impl Fn(&str) -> Option<String>,
+) -> ((Vec<Candidate>, Vec<Candidate>), bool) {
     let mut pull_requests = Vec::new();
     let mut work_items = Vec::new();
     let mut healthy = true;
@@ -170,49 +178,73 @@ fn read_candidate_groups(
         if project.include_pull_requests {
             match shared_cache::read_pull_requests(connection, organization, project_name) {
                 Ok(rows) => {
-                    let reviewers =
-                        shared_cache::read_reviewers(connection, organization, project_name)
-                            .unwrap_or_default();
-                    let my_id = read_identity(organization);
+                    let reviewers = match shared_cache::read_reviewers(
+                        connection,
+                        organization,
+                        project_name,
+                    ) {
+                        Ok(reviewers) => reviewers,
+                        Err(_) => {
+                            healthy = false;
+                            continue;
+                        }
+                    };
+                    let my_id = identity_for(organization);
                     for row in rows {
-                        let Some(url) = row.web_url else { continue };
-                        let url = if row.repository_name.is_empty() {
-                            url
-                        } else {
+                        let url = if !row.repository_name.is_empty() {
                             super::convert::pull_request_url(
                                 project,
                                 &row.repository_name,
                                 row.pull_request_id,
                             )
+                        } else if let Some(url) = row.web_url {
+                            url
+                        } else {
+                            continue;
                         };
+                        let is_active = row.status.eq_ignore_ascii_case("active");
                         let is_mine = my_id.as_deref().is_some_and(|my_id| {
-                            row.created_by_id.as_deref() == Some(my_id)
+                            row.created_by_id
+                                .as_deref()
+                                .is_some_and(|id| id.eq_ignore_ascii_case(my_id))
                                 || reviewers.iter().any(|reviewer| {
-                                    reviewer.repository_id == row.repository_id
+                                    reviewer
+                                        .repository_id
+                                        .eq_ignore_ascii_case(&row.repository_id)
                                         && reviewer.pull_request_id == row.pull_request_id
-                                        && reviewer.reviewer_id == my_id
+                                        && reviewer.reviewer_id.eq_ignore_ascii_case(my_id)
                                 })
                         });
                         // 自分の ID が未解決 (初回同期前・connectionData 失敗) の
                         // ときは「誰の PR でもない」側へ倒す。`Option` 同士を
                         // 直接比べると、作成者 ID を持たない行と None が一致して
                         // 他人の PR まで `author` 扱いになる。
-                        let is_author = my_id
-                            .as_deref()
-                            .is_some_and(|my_id| row.created_by_id.as_deref() == Some(my_id));
-                        let my_reviewer = reviewers.iter().find(|reviewer| {
-                            reviewer.repository_id == row.repository_id
-                                && reviewer.pull_request_id == row.pull_request_id
-                                && Some(reviewer.reviewer_id.as_str()) == my_id.as_deref()
+                        let is_author = my_id.as_deref().is_some_and(|my_id| {
+                            row.created_by_id
+                                .as_deref()
+                                .is_some_and(|id| id.eq_ignore_ascii_case(my_id))
+                        });
+                        let my_reviewer = my_id.as_deref().and_then(|my_id| {
+                            reviewers.iter().find(|reviewer| {
+                                reviewer
+                                    .repository_id
+                                    .eq_ignore_ascii_case(&row.repository_id)
+                                    && reviewer.pull_request_id == row.pull_request_id
+                                    && reviewer.reviewer_id.eq_ignore_ascii_case(my_id)
+                            })
                         });
                         let is_reviewer = my_reviewer.is_some();
                         let needs_my_review = is_reviewer
-                            && row.status.eq_ignore_ascii_case("active")
+                            && is_active
+                            && !row.is_draft
                             && my_reviewer.is_some_and(|reviewer| reviewer.vote == 0);
                         let waiting_for_others = is_author
-                            && row.status.eq_ignore_ascii_case("active")
+                            && is_active
+                            && !row.is_draft
                             && reviewers.iter().any(|reviewer| {
-                                reviewer.repository_id == row.repository_id
+                                reviewer
+                                    .repository_id
+                                    .eq_ignore_ascii_case(&row.repository_id)
                                     && reviewer.pull_request_id == row.pull_request_id
                                     && reviewer.is_required
                                     && reviewer.vote <= 0
@@ -220,16 +252,19 @@ fn read_candidate_groups(
                         let required: Vec<_> = reviewers
                             .iter()
                             .filter(|reviewer| {
-                                reviewer.repository_id == row.repository_id
+                                reviewer
+                                    .repository_id
+                                    .eq_ignore_ascii_case(&row.repository_id)
                                     && reviewer.pull_request_id == row.pull_request_id
                                     && reviewer.is_required
                             })
                             .collect();
                         let ready_to_complete = is_author
-                            && row.status.eq_ignore_ascii_case("active")
+                            && is_active
+                            && !row.is_draft
                             && !required.is_empty()
                             && required.iter().all(|reviewer| reviewer.vote > 0);
-                        let is_stale = row.status.eq_ignore_ascii_case("active")
+                        let is_stale = is_active
                             && parse_rfc3339_unix(&row.creation_date).is_some_and(|created| {
                                 unix_timestamp().saturating_sub(created) >= 14 * 24 * 60 * 60
                             });
@@ -278,7 +313,13 @@ fn read_candidate_groups(
                 Ok(rows) => {
                     let me = super::assignee::read_unique_name(organization);
                     for row in rows {
-                        let Some(url) = row.web_url else { continue };
+                        let url = row.web_url.unwrap_or_else(|| {
+                            format!(
+                                "{}/_workitems/edit/{}",
+                                super::convert::project_url(project),
+                                row.id
+                            )
+                        });
                         let kind = row.work_item_type.as_deref().unwrap_or("Work Item");
                         let state = row.state.as_deref().unwrap_or("");
                         work_items.push(Candidate {
@@ -317,57 +358,5 @@ fn read_candidate_groups(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::azure_devops::{
-        CachedCandidateGroups, Candidate, Kind, try_cached_candidate_groups,
-    };
-    use crate::config::AzureDevOpsSettings;
-
-    fn candidate(kind: Kind, name: &str) -> Candidate {
-        Candidate {
-            work_item_type: None,
-            kind,
-            status: String::new(),
-            name: name.into(),
-            detail: "Azure DevOps — org/project".into(),
-            branch: None,
-            url: "https://dev.azure.com/org/project".into(),
-            organization: "org".into(),
-            project: "project".into(),
-            aliases: Vec::new(),
-            priority: 0,
-            is_mine: false,
-            is_author: false,
-            is_reviewer: false,
-            needs_my_review: false,
-            waiting_for_others: false,
-            is_draft: false,
-            ready_to_complete: false,
-            is_stale: false,
-        }
-    }
-
-    #[test]
-    fn candidate_group_result_keeps_both_groups_when_cache_is_healthy() {
-        let pull_requests = vec![candidate(Kind::PullRequest, "PR 1")];
-        let work_items = vec![candidate(Kind::WorkItem, "42: Fix")];
-        let groups =
-            finish_candidate_groups(Ok((pull_requests.clone(), work_items.clone())), vec![])
-                .unwrap();
-        assert_eq!(groups.pull_requests, pull_requests);
-        assert_eq!(groups.work_items, work_items);
-    }
-
-    #[test]
-    fn candidate_group_result_reports_shared_cache_failure() {
-        let result = finish_candidate_groups(Err("shared cache unavailable".into()), vec![]);
-        assert_eq!(result.unwrap_err(), "shared cache unavailable");
-    }
-
-    #[test]
-    fn checked_candidate_groups_are_reexported_by_azure_devops() {
-        let _: fn(&AzureDevOpsSettings) -> Result<CachedCandidateGroups, String> =
-            try_cached_candidate_groups;
-    }
-}
+#[path = "candidate_cache_test.rs"]
+mod tests;

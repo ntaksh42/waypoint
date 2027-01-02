@@ -118,18 +118,37 @@ pub(super) fn init_schema(connection: &Connection) -> Result<(), String> {
             INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('schema_version', '2');",
         )
         .map_err(|error| error.to_string())?;
-    // v1 のキャッシュをそのまま移行する。既に列がある場合のエラーは無視する。
-    let _ = connection.execute(
+    // v1 のキャッシュをそのまま移行する。既に列があるエラーだけ無視し、
+    // SQLITE_BUSY などの失敗は呼び出し元へ返して `SCHEMA_READY` を立てない。
+    add_column_if_missing(
+        connection,
         "ALTER TABLE candidates ADD COLUMN is_mine INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
-    let _ = connection.execute(
+    )?;
+    add_column_if_missing(
+        connection,
         "ALTER TABLE project_state ADD COLUMN work_items_delta_synced_at INTEGER",
-        [],
-    );
+    )?;
     // `az wit mine` 用に、同期で覚えた自分の uniqueName (`assignee.rs`)
-    let _ = connection.execute("ALTER TABLE identity ADD COLUMN unique_name TEXT", []);
+    add_column_if_missing(
+        connection,
+        "ALTER TABLE identity ADD COLUMN unique_name TEXT",
+    )?;
     Ok(())
+}
+
+fn add_column_if_missing(connection: &Connection, sql: &str) -> Result<(), String> {
+    match connection.execute(sql, []) {
+        Ok(_) => Ok(()),
+        Err(error) if is_duplicate_column_error(&error) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn is_duplicate_column_error(error: &rusqlite::Error) -> bool {
+    error
+        .to_string()
+        .to_ascii_lowercase()
+        .contains("duplicate column name")
 }
 
 pub(crate) fn open_cache_read_only() -> Result<Connection, String> {
@@ -154,6 +173,14 @@ pub(crate) fn replace_project_cache(
     rows: &[CachedRow],
 ) -> Result<(), String> {
     let mut connection = open_cache()?;
+    replace_project_cache_conn(&mut connection, project, rows)
+}
+
+fn replace_project_cache_conn(
+    connection: &mut Connection,
+    project: &AzureDevOpsProject,
+    rows: &[CachedRow],
+) -> Result<(), String> {
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
@@ -163,7 +190,9 @@ pub(crate) fn replace_project_cache(
     transaction
         .execute(
             "DELETE FROM candidates
-             WHERE organization = ?1 AND project = ?2 AND kind IN ('pr', 'pipeline', 'wit')",
+             WHERE organization = ?1 COLLATE NOCASE
+               AND project = ?2 COLLATE NOCASE
+               AND kind IN ('pr', 'pipeline', 'wit')",
             params![project.organization.trim(), project.project.trim()],
         )
         .map_err(|error| error.to_string())?;
@@ -171,9 +200,10 @@ pub(crate) fn replace_project_cache(
         // 行ごとに `execute` へ SQL 文字列を渡すと rusqlite が毎回 prepare
         // し直す。大量行では無視できないオーバーヘッドになるため、
         // ステートメントをループの外で 1 回だけ用意して使い回す。
+        // 重複リポジトリ設定等で同一 PR が混ざっても失敗させないよう OR REPLACE。
         let mut statement = transaction
             .prepare(
-                "INSERT INTO candidates
+                "INSERT OR REPLACE INTO candidates
                  (organization, project, kind, item_id, status, name, detail, url, is_mine)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )
@@ -236,9 +266,13 @@ pub(crate) fn record_project_error(
 /// "is this mine" against the shared cache without an API call.
 pub(crate) fn read_identity(organization: &str) -> Option<String> {
     let connection = open_cache_read_only().ok()?;
+    read_identity_conn(&connection, organization)
+}
+
+fn read_identity_conn(connection: &Connection, organization: &str) -> Option<String> {
     connection
         .query_row(
-            "SELECT user_id FROM identity WHERE organization = ?1",
+            "SELECT user_id FROM identity WHERE organization = ?1 COLLATE NOCASE LIMIT 1",
             params![organization.trim()],
             |row| row.get(0),
         )
@@ -251,17 +285,8 @@ pub(crate) fn write_identity(organization: &str, user_id: &str) -> Result<(), St
     // identity は reviewer のキャッシュ絞り込みに必須なので、短い競合で
     // 失わないよう再試行する。
     for _ in 0..3 {
-        let result = (|| {
-            let connection = open_cache()?;
-            connection
-                .execute(
-                    "INSERT INTO identity (organization, user_id) VALUES (?1, ?2)
-                     ON CONFLICT(organization) DO UPDATE SET user_id = excluded.user_id",
-                    params![organization.trim(), user_id],
-                )
-                .map_err(|error| error.to_string())?;
-            Ok(())
-        })();
+        let result = open_cache()
+            .and_then(|mut connection| write_identity_conn(&mut connection, organization, user_id));
         match result {
             Ok(()) => return Ok(()),
             Err(error) => last_error = Some(error),
@@ -271,111 +296,57 @@ pub(crate) fn write_identity(organization: &str, user_id: &str) -> Result<(), St
     Err(last_error.unwrap_or_else(|| "Could not save Azure DevOps identity.".to_string()))
 }
 
+fn write_identity_conn(
+    connection: &mut Connection,
+    organization: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let org = organization.trim();
+    let existing: Option<(String, String)> = transaction
+        .query_row(
+            "SELECT organization, user_id FROM identity WHERE organization = ?1 COLLATE NOCASE LIMIT 1",
+            params![org],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    match existing {
+        Some((existing_org, existing_user_id)) => {
+            // 別ユーザーへ切り替わったら古い unique_name を残さない (#325)
+            let sql = if existing_user_id.eq_ignore_ascii_case(user_id) {
+                "UPDATE identity SET user_id = ?2 WHERE organization = ?1"
+            } else {
+                "UPDATE identity SET user_id = ?2, unique_name = NULL WHERE organization = ?1"
+            };
+            transaction
+                .execute(sql, params![existing_org, user_id])
+                .map_err(|error| error.to_string())?;
+        }
+        None => {
+            transaction
+                .execute(
+                    "INSERT INTO identity (organization, user_id) VALUES (?1, ?2)
+                     ON CONFLICT(organization) DO UPDATE SET
+                        unique_name = CASE
+                            WHEN lower(identity.user_id) = lower(excluded.user_id)
+                            THEN identity.unique_name
+                            ELSE NULL
+                        END,
+                        user_id = excluded.user_id",
+                    params![org, user_id],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    transaction.commit().map_err(|error| error.to_string())
+}
+
 pub(crate) fn cache_path() -> Option<PathBuf> {
     dirs::config_dir().map(|path| path.join("waypoint").join(CACHE_FILE))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_only_connection_reads_existing_data_and_rejects_writes() {
-        let path = std::env::temp_dir().join(format!(
-            "waypoint-cache-readonly-{}-{}.db",
-            std::process::id(),
-            unix_timestamp()
-        ));
-        let connection = Connection::open(&path).unwrap();
-        connection
-            .execute("CREATE TABLE sample(value INTEGER NOT NULL)", [])
-            .unwrap();
-        connection
-            .execute("INSERT INTO sample VALUES(42)", [])
-            .unwrap();
-        drop(connection);
-
-        let connection = open_read_only_at(&path).unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT value FROM sample", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            42
-        );
-        assert!(
-            connection
-                .execute("INSERT INTO sample VALUES(7)", [])
-                .is_err()
-        );
-        drop(connection);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    fn temp_db(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "waypoint-cache-{name}-{}-{}.db",
-            std::process::id(),
-            unix_timestamp()
-        ))
-    }
-
-    #[test]
-    fn schema_is_initialized_once_and_again_when_the_file_disappears() {
-        let path = temp_db("init-once");
-        let ready = AtomicBool::new(false);
-        let count_meta = |connection: &Connection| -> i64 {
-            connection
-                .query_row("SELECT COUNT(*) FROM cache_meta", [], |row| row.get(0))
-                .unwrap()
-        };
-
-        let connection = open_at(&path, &ready).unwrap();
-        assert_eq!(count_meta(&connection), 1);
-        // 初期化済みなら 2 回目以降は書き込まない (行を消しても戻らない)
-        connection.execute("DELETE FROM cache_meta", []).unwrap();
-        drop(connection);
-        let connection = open_at(&path, &ready).unwrap();
-        assert_eq!(count_meta(&connection), 0);
-        drop(connection);
-
-        // ファイルが消えたら作り直す
-        std::fs::remove_file(&path).unwrap();
-        let connection = open_at(&path, &ready).unwrap();
-        assert_eq!(count_meta(&connection), 1);
-        drop(connection);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// `open_cache` 1 回の所要時間。初期化を毎回やっていた旧実装との比較用。
-    #[test]
-    #[ignore = "手動計測用"]
-    fn bench_open_cache() {
-        let path = temp_db("bench");
-        let ready = AtomicBool::new(false);
-        let first = std::time::Instant::now();
-        drop(open_at(&path, &ready).unwrap());
-        println!(
-            "  初回 (初期化込み) {:.3} ms",
-            first.elapsed().as_secs_f64() * 1000.0
-        );
-        let start = std::time::Instant::now();
-        for _ in 0..100 {
-            drop(open_at(&path, &ready).unwrap());
-        }
-        println!(
-            "  2 回目以降 {:.3} ms/回",
-            start.elapsed().as_secs_f64() * 10.0
-        );
-        let start = std::time::Instant::now();
-        for _ in 0..100 {
-            // 旧実装 = 毎回初期化
-            ready.store(false, Ordering::Release);
-            drop(open_at(&path, &ready).unwrap());
-        }
-        println!(
-            "  毎回初期化 (旧) {:.3} ms/回",
-            start.elapsed().as_secs_f64() * 10.0
-        );
-        let _ = std::fs::remove_file(&path);
-    }
-}
+#[path = "cache_test.rs"]
+mod tests;

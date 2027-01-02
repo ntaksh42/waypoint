@@ -68,7 +68,7 @@ fn is_due_at(
 ) -> bool {
     let last = connection.query_row(
         "SELECT scope, synced_at FROM periodic_sync
-         WHERE organization = ?1 AND project = ?2 AND target = ?3",
+         WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE AND target = ?3",
         params![
             project.organization.trim(),
             project.project.trim(),

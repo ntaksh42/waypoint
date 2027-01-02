@@ -35,7 +35,7 @@ pub(crate) fn read_pull_requests(
             "SELECT repository_id, repository_name, pull_request_id, title, status,
                 created_by, created_by_id, creation_date, source_ref_name,
                 target_ref_name, is_draft, web_url
-         FROM pull_requests WHERE organization = ?1 AND project = ?2",
+         FROM pull_requests WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -68,7 +68,7 @@ pub(crate) fn read_reviewers(
     let mut statement = conn
         .prepare(
             "SELECT repository_id, pull_request_id, reviewer_id, vote, is_required
-         FROM pull_request_reviewers WHERE organization = ?1 AND project = ?2",
+         FROM pull_request_reviewers WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -98,15 +98,51 @@ pub(crate) fn write_pull_requests(
 ) -> Result<(), String> {
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     tx.execute(
-        "DELETE FROM pull_requests WHERE organization = ?1 AND project = ?2",
+        "DELETE FROM pull_requests WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
         params![organization, project],
     )
     .map_err(|error| error.to_string())?;
     tx.execute(
-        "DELETE FROM pull_request_reviewers WHERE organization = ?1 AND project = ?2",
+        "DELETE FROM pull_request_reviewers WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
         params![organization, project],
     )
     .map_err(|error| error.to_string())?;
+    {
+        // プロジェクト名や組織名の大文字・小文字が変わった場合も、置き換える PR と
+        // 旧プロジェクト側のレビュアー行を孤立させないよう PR キーで消す。
+        let mut delete_prs = tx
+            .prepare(
+                "DELETE FROM pull_requests
+                 WHERE organization = ?1 COLLATE NOCASE
+                   AND repository_id = ?2 COLLATE NOCASE
+                   AND pull_request_id = ?3",
+            )
+            .map_err(|error| error.to_string())?;
+        let mut delete_reviewers = tx
+            .prepare(
+                "DELETE FROM pull_request_reviewers
+                 WHERE organization = ?1 COLLATE NOCASE
+                   AND repository_id = ?2 COLLATE NOCASE
+                   AND pull_request_id = ?3",
+            )
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            delete_prs
+                .execute(params![
+                    organization,
+                    row.repository_id,
+                    row.pull_request_id
+                ])
+                .map_err(|error| error.to_string())?;
+            delete_reviewers
+                .execute(params![
+                    organization,
+                    row.repository_id,
+                    row.pull_request_id
+                ])
+                .map_err(|error| error.to_string())?;
+        }
+    }
     {
         // プロジェクト名が変わっても、リポジトリ ID と PR 番号は同じ。
         let mut statement = tx
@@ -142,7 +178,7 @@ pub(crate) fn write_pull_requests(
     {
         let mut statement = tx
             .prepare(
-                "INSERT INTO pull_request_reviewers
+                "INSERT OR REPLACE INTO pull_request_reviewers
              (organization, project, repository_id, pull_request_id, reviewer_id, vote, is_required)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
@@ -255,17 +291,37 @@ mod tests {
     fn a_renamed_project_can_refresh_a_pull_request_still_cached_under_the_previous_name() {
         let mut conn = Connection::open_in_memory().unwrap();
         schema(&conn);
-        write_pull_requests(&mut conn, "org", "old-project", &[sample(1)], &[]).unwrap();
-        write_pull_requests(&mut conn, "org", "unrelated", &[sample(2)], &[]).unwrap();
-        let mut updated = sample(1);
-        updated.title = "Title after project rename".into();
-
         write_pull_requests(
             &mut conn,
             "org",
+            "old-project",
+            &[sample(1)],
+            &[SharedReviewer {
+                repository_id: "repo1".to_string(),
+                pull_request_id: 1,
+                reviewer_id: "old-reviewer".to_string(),
+                vote: 0,
+                is_required: true,
+            }],
+        )
+        .unwrap();
+        write_pull_requests(&mut conn, "org", "unrelated", &[sample(2)], &[]).unwrap();
+        let mut updated = sample(1);
+        updated.title = "Title after project rename".into();
+        let duplicate_reviewer = SharedReviewer {
+            repository_id: "repo1".to_string(),
+            pull_request_id: 1,
+            reviewer_id: "new-reviewer".to_string(),
+            vote: 10,
+            is_required: false,
+        };
+
+        write_pull_requests(
+            &mut conn,
+            "ORG",
             "new-project",
             std::slice::from_ref(&updated),
-            &[],
+            &[duplicate_reviewer.clone(), duplicate_reviewer.clone()],
         )
         .unwrap();
 
@@ -277,6 +333,15 @@ mod tests {
             read_pull_requests(&conn, "org", "old-project")
                 .unwrap()
                 .is_empty()
+        );
+        assert!(
+            read_reviewers(&conn, "org", "old-project")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            read_reviewers(&conn, "org", "new-project").unwrap(),
+            [duplicate_reviewer]
         );
         assert_eq!(
             read_pull_requests(&conn, "org", "unrelated").unwrap(),

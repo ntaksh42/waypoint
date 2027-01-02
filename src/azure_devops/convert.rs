@@ -25,7 +25,7 @@ pub(crate) fn project_names(value: &Value) -> Vec<String> {
 
 pub(crate) fn sort_and_deduplicate_project_names(names: &mut Vec<String>) {
     names.sort_by_key(|name| name.to_lowercase());
-    names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    names.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
 }
 
 /// `_apis/git/repositories` のレスポンスから (名前, リポジトリ ID) を
@@ -113,12 +113,20 @@ pub(crate) fn pull_request_row(
     let status = item["status"].as_str().unwrap_or("unknown").to_string();
     let repository = item["repository"]["name"].as_str().unwrap_or("");
     let author = item["createdBy"]["displayName"].as_str().unwrap_or("");
-    let is_author = current_user.is_some_and(|user| item["createdBy"]["id"].as_str() == Some(user));
+    let is_author = current_user.is_some_and(|user| {
+        item["createdBy"]["id"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(user))
+    });
     let my_vote = current_user.and_then(|user| {
         item["reviewers"]
             .as_array()?
             .iter()
-            .find(|reviewer| reviewer["id"].as_str() == Some(user))
+            .find(|reviewer| {
+                reviewer["id"]
+                    .as_str()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(user))
+            })
             .map(|reviewer| reviewer["vote"].as_i64().unwrap_or(0))
     });
     let is_reviewer = my_vote.is_some();
@@ -129,7 +137,7 @@ pub(crate) fn pull_request_row(
     // ライブ検索へ切り替えた瞬間に結果の意味が変わってしまう。
     let is_active = status.eq_ignore_ascii_case("active");
     let is_draft = item["isDraft"].as_bool().unwrap_or(false);
-    let needs_my_review = is_active && my_vote == Some(0);
+    let needs_my_review = is_active && !is_draft && my_vote == Some(0);
     let required_votes: Vec<i64> = item["reviewers"]
         .as_array()
         .into_iter()
@@ -137,9 +145,11 @@ pub(crate) fn pull_request_row(
         .filter(|reviewer| reviewer["isRequired"].as_bool().unwrap_or(false))
         .map(|reviewer| reviewer["vote"].as_i64().unwrap_or(0))
         .collect();
-    let waiting_for_others = is_author && is_active && required_votes.iter().any(|vote| *vote <= 0);
+    let waiting_for_others =
+        is_author && is_active && !is_draft && required_votes.iter().any(|vote| *vote <= 0);
     let ready_to_complete = is_author
         && is_active
+        && !is_draft
         && !required_votes.is_empty()
         && required_votes.iter().all(|vote| *vote > 0);
     let is_stale = is_active
@@ -221,7 +231,14 @@ pub(crate) fn pipeline_build_row(project: &AzureDevOpsProject, item: &Value) -> 
     let build_number = item["buildNumber"].as_str().unwrap_or("");
     let status = item["result"]
         .as_str()
-        .or_else(|| item["status"].as_str())
+        .map(str::trim)
+        .filter(|result| !result.is_empty() && !result.eq_ignore_ascii_case("none"))
+        .or_else(|| {
+            item["status"]
+                .as_str()
+                .map(str::trim)
+                .filter(|status| !status.is_empty())
+        })
         .unwrap_or("unknown");
     let url = item["_links"]["web"]["href"]
         .as_str()
@@ -415,39 +432,9 @@ pub(crate) fn unix_timestamp() -> i64 {
         .as_secs() as i64
 }
 
-/// Azure DevOps が返す `creationDate` (`2024-01-15T10:30:00.123Z` 形式) を
-/// unix 秒へ変換する。日付部分だけをうるう年込みで積算し、外部クレートを
-/// 追加せずに済ませる。パース出来ない値は `None` を返し、呼び出し側は
-/// 「打ち切り対象にしない」側へフォールバックする。
-pub(crate) fn parse_rfc3339_unix(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
-        return None;
-    }
-    let year: i64 = text.get(0..4)?.parse().ok()?;
-    let month: i64 = text.get(5..7)?.parse().ok()?;
-    let day: i64 = text.get(8..10)?.parse().ok()?;
-    let hour: i64 = text.get(11..13)?.parse().ok()?;
-    let minute: i64 = text.get(14..16)?.parse().ok()?;
-    let second: i64 = text.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) {
-        return None;
-    }
-    let days_since_epoch = days_from_civil(year, month, day);
-    Some(days_since_epoch * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-/// Howard Hinnant の `days_from_civil` アルゴリズム。1970-01-01 を 0 とする
-/// 通算日数をグレゴリオ暦の年月日から求める (うるう年を含めて厳密)。
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
+#[path = "convert_date.rs"]
+mod date;
+pub(crate) use date::{format_rfc3339_utc, parse_rfc3339_unix};
 
 pub(crate) fn project_url(project: &AzureDevOpsProject) -> String {
     format!(
