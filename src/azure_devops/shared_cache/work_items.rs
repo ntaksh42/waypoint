@@ -87,7 +87,7 @@ pub(crate) fn read_work_items(
         .prepare(
             "SELECT id, title, work_item_type, state, assigned_to, assigned_to_unique_name,
                 changed_date, web_url, tags
-         FROM work_items WHERE organization = ?1 AND project = ?2",
+         FROM work_items WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -118,7 +118,7 @@ pub(crate) fn write_work_items(
 ) -> Result<(), String> {
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     tx.execute(
-        "DELETE FROM work_items WHERE organization = ?1 AND project = ?2",
+        "DELETE FROM work_items WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
         params![organization, project],
     )
     .map_err(|error| error.to_string())?;

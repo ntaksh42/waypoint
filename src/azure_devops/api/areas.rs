@@ -20,7 +20,7 @@ pub fn fetch_area_nodes(
     let pat = super::super::credential::credential_for_request(organization, typed_pat)?;
     let client = http_client()?;
     let url = format!(
-        "https://dev.azure.com/{}/{}/_apis/wit/classificationnodes/Areas?$depth=12&api-version={API_VERSION}",
+        "https://dev.azure.com/{}/{}/_apis/wit/classificationnodes/Areas?$depth=14&api-version={API_VERSION}",
         encode_segment(organization),
         encode_segment(project)
     );
@@ -71,8 +71,10 @@ pub fn fetch_my_area_suggestions(
 }
 
 fn assigned_area_wiql(project: &str) -> String {
+    // `@Me` は認証済みトークン / PAT のユーザーとして解釈される。
+    // 直近更新された Work Item を優先するため ChangedDate 降順で並べる。
     format!(
-        "SELECT [System.Id] FROM WorkItems WHERE {} AND [System.AssignedTo] = @Me",
+        "SELECT [System.Id] FROM WorkItems WHERE {} AND [System.AssignedTo] = @Me ORDER BY [System.ChangedDate] DESC",
         team_project_clause(project)
     )
 }
@@ -86,5 +88,6 @@ mod tests {
         let query = assigned_area_wiql("O'Brien project");
         assert!(query.contains("[System.TeamProject] = 'O''Brien project'"));
         assert!(query.contains("[System.AssignedTo] = @Me"));
+        assert!(query.contains("ORDER BY [System.ChangedDate] DESC"));
     }
 }

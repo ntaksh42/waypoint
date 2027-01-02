@@ -39,6 +39,20 @@ pub(crate) fn access_token() -> Result<String, String> {
     Ok(value)
 }
 
+/// 401 等で失効が確認されたトークンをキャッシュから破棄する。
+/// 別スレッドが既に新しいトークンを取り直していた場合は上書きしない。
+pub(crate) fn invalidate_token(token_or_bearer: &str) {
+    let token = token_or_bearer
+        .strip_prefix(super::credential::BEARER_PREFIX)
+        .unwrap_or(token_or_bearer);
+    let mut cached = TOKEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cached.as_ref().is_some_and(|entry| entry.token == token) {
+        *cached = None;
+    }
+}
+
 fn fetch_token() -> Result<CachedToken, String> {
     // `az` の実体は `az.cmd` で CreateProcessW が直接起動できないため cmd.exe を挟む。
     // CREATE_NO_WINDOW を付けないとコンソールが一瞬開いて閉じる
@@ -78,10 +92,11 @@ fn parse_token(stdout: &[u8]) -> Result<CachedToken, String> {
         .filter(|token| !token.is_empty())
         .ok_or("Azure CLI returned no access token.")?
         .to_string();
-    // `expires_on` (Unix 秒) は az 2.54 以降にしかない。無ければ最短の有効期間
-    // (1 時間) と見なす
+    // `expires_on` (Unix 秒) は az 2.54 以降にしかない。数値だけでなく
+    // 数値文字列で返る版も受け入れる。無ければ最短の有効期間 (1 時間) と見なす
     let expires_at = value["expires_on"]
         .as_u64()
+        .or_else(|| value["expires_on"].as_str()?.trim().parse::<u64>().ok())
         .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds))
         .unwrap_or_else(|| SystemTime::now() + Duration::from_secs(60 * 60));
     Ok(CachedToken { token, expires_at })
@@ -109,6 +124,47 @@ mod tests {
         let token = parse_token(br#"{"accessToken":"abc"}"#).unwrap();
 
         assert!(token.expires_at <= SystemTime::now() + Duration::from_secs(60 * 60));
+    }
+
+    #[test]
+    fn numeric_string_expiry_is_accepted() {
+        let token =
+            parse_token(br#"{"accessToken":"abc","expires_on":"1790465797","tokenType":"Bearer"}"#)
+                .unwrap();
+
+        assert_eq!(token.token, "abc");
+        assert_eq!(
+            token.expires_at,
+            UNIX_EPOCH + Duration::from_secs(1_790_465_797)
+        );
+    }
+
+    #[test]
+    fn invalidate_token_clears_only_matching_cached_token() {
+        let mut cached = TOKEN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cached = Some(CachedToken {
+            token: "fresh-token".to_string(),
+            expires_at: SystemTime::now() + Duration::from_secs(3600),
+        });
+        drop(cached);
+
+        invalidate_token("Bearer stale-token");
+        assert!(
+            TOKEN
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some()
+        );
+
+        invalidate_token("Bearer fresh-token");
+        assert!(
+            TOKEN
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
     }
 
     #[test]

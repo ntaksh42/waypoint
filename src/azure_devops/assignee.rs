@@ -34,9 +34,13 @@ pub(crate) fn learn_unique_name(organization: &str, my_id: Option<&str>, items: 
 /// 覚えている自分の uniqueName。未学習なら `None`。
 pub(crate) fn read_unique_name(organization: &str) -> Option<String> {
     let connection = open_cache_read_only().ok()?;
+    read_unique_name_conn(&connection, organization)
+}
+
+fn read_unique_name_conn(connection: &rusqlite::Connection, organization: &str) -> Option<String> {
     connection
         .query_row(
-            "SELECT unique_name FROM identity WHERE organization = ?1",
+            "SELECT unique_name FROM identity WHERE organization = ?1 COLLATE NOCASE LIMIT 1",
             params![organization.trim()],
             |row| row.get::<_, Option<String>>(0),
         )
@@ -47,10 +51,18 @@ pub(crate) fn read_unique_name(organization: &str) -> Option<String> {
 
 fn write_unique_name(organization: &str, unique_name: &str) -> Result<(), String> {
     let connection = open_cache()?;
+    write_unique_name_conn(&connection, organization, unique_name)
+}
+
+fn write_unique_name_conn(
+    connection: &rusqlite::Connection,
+    organization: &str,
+    unique_name: &str,
+) -> Result<(), String> {
     // identity の行は `write_identity` が先に作る (同じ同期の冒頭で ID を保存する)
     connection
         .execute(
-            "UPDATE identity SET unique_name = ?2 WHERE organization = ?1",
+            "UPDATE identity SET unique_name = ?2 WHERE organization = ?1 COLLATE NOCASE",
             params![organization.trim(), unique_name],
         )
         .map_err(|error| error.to_string())?;
@@ -102,5 +114,21 @@ mod tests {
         assert!(!is_me(Some("bob@example.com"), Some("alice@example.com")));
         assert!(!is_me(None, Some("alice@example.com")));
         assert!(!is_me(Some("alice@example.com"), None));
+    }
+
+    #[test]
+    fn unique_name_read_and_write_are_case_insensitive() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::cache::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO identity (organization, user_id) VALUES ('MyOrg', 'id-1')",
+            [],
+        )
+        .unwrap();
+        write_unique_name_conn(&conn, "myorg", "alice@example.com").unwrap();
+        assert_eq!(
+            read_unique_name_conn(&conn, "MYORG").as_deref(),
+            Some("alice@example.com")
+        );
     }
 }

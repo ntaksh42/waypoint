@@ -229,9 +229,15 @@ pub fn cache_status(settings: &AzureDevOpsSettings) -> CacheStatus {
     let mut last_error = None;
     for project in configured {
         let row = connection.query_row(
-            "SELECT refreshed_at, last_error FROM project_state WHERE organization = ?1 AND project = ?2",
+            "SELECT refreshed_at, last_error FROM project_state
+             WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
             params![project.organization.trim(), project.project.trim()],
-            |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<String>>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
         );
         if let Ok((updated, error)) = row {
             refreshed_at = match (refreshed_at, updated) {
@@ -299,21 +305,43 @@ pub fn list_projects(organization: &str, pat: &str) -> Result<Vec<String>, Strin
     }
     let pat = credential_for_request(organization, pat)?;
     let client = http_client()?;
+    let base = format!("https://dev.azure.com/{}", encode_segment(organization));
+    list_projects_from_base(&client, &base, &pat)
+}
+
+fn list_projects_from_base(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    pat: &str,
+) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let mut skip = 0;
+    let mut continuation: Option<String> = None;
+    let mut seen_tokens = std::collections::HashSet::new();
     loop {
-        let url = format!(
-            "https://dev.azure.com/{}/_apis/projects?stateFilter=wellFormed&$top={PROJECT_PAGE_SIZE}&$skip={skip}&api-version={API_VERSION}",
-            encode_segment(organization)
-        );
-        let value = api::get_json(&client, &url, &pat)?;
-        let page = project_names(&value);
-        let count = page.len();
-        if count == 0 {
+        let url = match &continuation {
+            Some(token) => format!(
+                "{base}/_apis/projects?stateFilter=wellFormed&$top={PROJECT_PAGE_SIZE}&continuationToken={}&api-version={API_VERSION}",
+                encode_segment(token)
+            ),
+            None => format!(
+                "{base}/_apis/projects?stateFilter=wellFormed&$top={PROJECT_PAGE_SIZE}&$skip={skip}&api-version={API_VERSION}"
+            ),
+        };
+        let (value, next_token) = api::get_json_with_continuation(client, &url, pat)?;
+        let raw_count = value["value"].as_array().map_or(0, Vec::len);
+        names.extend(project_names(&value));
+        if let Some(token) = next_token {
+            if !seen_tokens.insert(token.clone()) {
+                break;
+            }
+            continuation = Some(token);
+        } else if raw_count < PROJECT_PAGE_SIZE {
             break;
+        } else {
+            skip += raw_count;
+            continuation = None;
         }
-        names.extend(page);
-        skip += count;
     }
     sort_and_deduplicate_project_names(&mut names);
     Ok(names)
@@ -322,6 +350,13 @@ pub fn list_projects(organization: &str, pat: &str) -> Result<Vec<String>, Strin
 /// 設定から外れたプロジェクトの候補と状態をまとめて削除する。
 pub fn prune_cache(settings: &AzureDevOpsSettings) -> Result<(), String> {
     let connection = open_cache()?;
+    prune_cache_conn(&connection, settings)
+}
+
+fn prune_cache_conn(
+    connection: &rusqlite::Connection,
+    settings: &AzureDevOpsSettings,
+) -> Result<(), String> {
     let configured: Vec<_> = settings
         .projects
         .iter()
@@ -329,7 +364,12 @@ pub fn prune_cache(settings: &AzureDevOpsSettings) -> Result<(), String> {
         .map(|project| project_key(&project.organization, &project.project))
         .collect();
     let mut statement = connection
-        .prepare("SELECT DISTINCT organization, project FROM candidates UNION SELECT organization, project FROM project_state")
+        .prepare(
+            "SELECT organization, project FROM candidates
+             UNION SELECT organization, project FROM project_state
+             UNION SELECT organization, project FROM periodic_sync
+             UNION SELECT organization, project FROM work_item_types",
+        )
         .map_err(|error| error.to_string())?;
     let rows: Vec<(String, String)> = statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -338,66 +378,21 @@ pub fn prune_cache(settings: &AzureDevOpsSettings) -> Result<(), String> {
         .collect();
     for (organization, project) in rows {
         if !configured.contains(&project_key(&organization, &project)) {
-            connection
-                .execute(
-                    "DELETE FROM candidates WHERE organization = ?1 AND project = ?2",
-                    params![organization, project],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "DELETE FROM project_state WHERE organization = ?1 AND project = ?2",
-                    params![organization, project],
-                )
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute(
-                    "DELETE FROM periodic_sync WHERE organization = ?1 AND project = ?2",
-                    params![organization, project],
-                )
-                .map_err(|error| error.to_string())?;
+            for sql in [
+                "DELETE FROM candidates WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
+                "DELETE FROM project_state WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
+                "DELETE FROM periodic_sync WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
+                "DELETE FROM work_item_types WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
+            ] {
+                connection
+                    .execute(sql, params![organization, project])
+                    .map_err(|error| error.to_string())?;
+            }
         }
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pull_request_status_filters_are_exact() {
-        assert!(PullRequestStatus::Active.matches("active"));
-        assert!(PullRequestStatus::Completed.matches("completed"));
-        assert!(!PullRequestStatus::Completed.matches("abandoned"));
-        assert!(PullRequestStatus::All.matches("anything"));
-    }
-
-    /// `az pr live 45` のように未同期・監視対象外プロジェクトの Active な
-    /// PR を検索したとき、live 検索が active を叩かないと絶対にヒットし
-    /// ない (キャッシュに全件あるはずという前提はライブ検索の存在意義と
-    /// 矛盾する)。回帰防止。
-    #[test]
-    fn live_search_statuses_include_active_so_live_search_can_actually_find_it() {
-        assert_eq!(
-            PullRequestStatus::All.live_search_statuses(),
-            &["active", "completed", "abandoned"]
-        );
-        assert_eq!(
-            PullRequestStatus::Active.live_search_statuses(),
-            &["active"]
-        );
-    }
-
-    #[test]
-    fn cache_status_label_reports_staleness_and_failures() {
-        let label = cache_status_label(&CacheStatus {
-            refreshed_at: Some(unix_timestamp().saturating_sub(120)),
-            failed_projects: 1,
-            last_error: Some("forbidden".to_string()),
-            refresh_in_progress: false,
-        });
-        assert!(label.contains("2m ago"));
-        assert!(label.contains("1 project(s) failed"));
-    }
-}
+#[path = "mod_test.rs"]
+mod tests;

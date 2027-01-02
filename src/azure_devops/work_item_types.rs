@@ -127,13 +127,22 @@ pub(crate) fn sync_work_item_types(
 
 fn replace_in_db(project: &AzureDevOpsProject, rows: &[TypeRow]) -> Result<(), String> {
     let mut connection = open_cache()?;
+    replace_in_db_conn(&mut connection, project, rows)
+}
+
+fn replace_in_db_conn(
+    connection: &mut rusqlite::Connection,
+    project: &AzureDevOpsProject,
+    rows: &[TypeRow],
+) -> Result<(), String> {
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
     let (organization, project_name) = (project.organization.trim(), project.project.trim());
     transaction
         .execute(
-            "DELETE FROM work_item_types WHERE organization = ?1 AND project = ?2",
+            "DELETE FROM work_item_types
+             WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE",
             params![organization, project_name],
         )
         .map_err(|error| error.to_string())?;

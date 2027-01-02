@@ -11,10 +11,12 @@ use crate::config::AzureDevOpsSettings;
 use crate::quick_launch::PullRequestFilter;
 
 use super::super::api::{
-    current_user_id, fetch_pull_request_by_id, fetch_pull_requests_live, http_client,
+    current_user_id, fetch_pull_request_by_id, fetch_pull_requests_live, fetch_repositories,
+    http_client,
 };
 use super::super::auth_cache::OrganizationValues;
-use super::super::convert::{pull_request_cached_row_to_candidate, valid_project};
+use super::super::cache;
+use super::super::convert::{encode_segment, pull_request_cached_row_to_candidate, valid_project};
 use super::super::credential::load_credential;
 use super::super::{Candidate, item_id_query, title_match_quality};
 use super::common::{join_worker, lock_recovering};
@@ -82,19 +84,25 @@ pub fn search_pull_requests_live_async(
                     .iter()
                     .flat_map(|project| statuses.iter().map(move |status| (*project, *status)))
                     .collect();
-                let outcomes: Vec<PullRequestFetchOutcome> = thread::scope(|scope| {
+                let scope_name = scope.as_deref().and_then(|s| s.split('/').nth(2));
+                let outcomes: Vec<PullRequestFetchOutcome> = thread::scope(|worker_scope| {
                     let handles: Vec<_> = jobs
                         .iter()
                         .map(|&(project, status)| {
                             let client = &client;
                             let auth = &auth;
                             let item_id = item_id.as_deref();
-                            scope.spawn(move || {
+                            let repo_scope = scope_name;
+                            worker_scope.spawn(move || {
                                 let outcome = match auth.get_or_init(&project.organization, || {
                                     load_credential(&project.organization).map(|pat| {
+                                        // 一時的な通信エラー時は保存済みの ID へ戻す (#351)
                                         let user =
                                             current_user_id(client, &project.organization, &pat)
-                                                .ok();
+                                                .ok()
+                                                .or_else(|| {
+                                                    cache::read_identity(&project.organization)
+                                                });
                                         (pat, user)
                                     })
                                 }) {
@@ -107,13 +115,23 @@ pub fn search_pull_requests_live_async(
                                             id,
                                         )
                                         .map(|row| row.into_iter().collect::<Vec<_>>()),
-                                        None => fetch_pull_requests_live(
-                                            client,
-                                            project,
-                                            pat,
-                                            user.as_deref(),
-                                            status,
-                                        ),
+                                        None => {
+                                            let repository_id = resolve_scoped_repository_id(
+                                                client, project, pat, repo_scope,
+                                            );
+                                            if let ScopedRepository::Missing = repository_id {
+                                                Ok(Vec::new())
+                                            } else {
+                                                fetch_pull_requests_live(
+                                                    client,
+                                                    project,
+                                                    pat,
+                                                    user.as_deref(),
+                                                    status,
+                                                    repository_id.as_deref(),
+                                                )
+                                            }
+                                        }
                                     }
                                     .map(|rows| {
                                         rows.iter()
@@ -256,4 +274,48 @@ pub fn take_pull_request_results(request_id: u32) -> Option<PullRequestReply> {
 fn pending_pull_requests() -> &'static Mutex<HashMap<u32, PullRequestReply>> {
     static PENDING: OnceLock<Mutex<HashMap<u32, PullRequestReply>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+enum ScopedRepository {
+    Unscoped,
+    Matched(String),
+    Missing,
+}
+
+impl ScopedRepository {
+    fn as_deref(&self) -> Option<&str> {
+        match self {
+            Self::Matched(id) => Some(id.as_str()),
+            Self::Unscoped | Self::Missing => None,
+        }
+    }
+}
+
+/// `repo:<org>/<project>/<repo>` が指定されているとき、リポジトリ GUID を引いて
+/// API 側で絞り込む。一覧取得に失敗した場合は `Unscoped` に倒して後段の URL
+/// フィルタに任せる。
+fn resolve_scoped_repository_id(
+    client: &reqwest::blocking::Client,
+    project: &crate::config::AzureDevOpsProject,
+    pat: &str,
+    encoded_repo: Option<&str>,
+) -> ScopedRepository {
+    let Some(encoded_repo) = encoded_repo else {
+        return ScopedRepository::Unscoped;
+    };
+    match fetch_repositories(client, project, pat) {
+        Ok(repositories) => repositories
+            .into_iter()
+            .find(|(name, _)| encode_segment(name).eq_ignore_ascii_case(encoded_repo))
+            .map_or(ScopedRepository::Missing, |(_, id)| {
+                ScopedRepository::Matched(id)
+            }),
+        Err(error) => {
+            crate::panic_log::record(&format!(
+                "azure devops: could not resolve repository scope {encoded_repo} in {}/{}: {error}",
+                project.organization, project.project
+            ));
+            ScopedRepository::Unscoped
+        }
+    }
 }

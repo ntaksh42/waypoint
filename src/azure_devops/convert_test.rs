@@ -121,22 +121,65 @@ mod tests {
                 "pullRequestId": 7,
                 "title": "Add az filters",
                 "status": "active",
-                "isDraft": true,
-                "createdBy": { "id": "me", "displayName": "Me" },
+                "isDraft": false,
+                "createdBy": { "id": "ME-GUID", "displayName": "Me" },
                 "reviewers": [
-                    { "id": "me", "vote": 0, "isRequired": true },
+                    { "id": "me-guid", "vote": 0, "isRequired": true },
                     { "id": "other", "vote": -5, "isRequired": true }
                 ]
             }),
-            Some("me"),
+            Some("Me-Guid"),
         )
         .expect("row");
         assert!(row.is_author);
         assert!(row.is_reviewer);
-        assert!(row.is_draft);
+        assert!(!row.is_draft);
         assert!(row.needs_my_review, "未投票の reviewer なので要レビュー");
         assert!(row.waiting_for_others, "required に未投票・差し戻しが残る");
         assert!(!row.ready_to_complete);
+    }
+
+    #[test]
+    fn draft_pull_requests_never_set_review_workflow_flags() {
+        let row = pull_request_row(
+            &pr_project(),
+            &json!({
+                "pullRequestId": 12,
+                "title": "Draft PR",
+                "status": "active",
+                "isDraft": true,
+                "createdBy": { "id": "me-guid" },
+                "reviewers": [
+                    { "id": "me-guid", "vote": 0, "isRequired": true },
+                    { "id": "other", "vote": 10, "isRequired": true }
+                ]
+            }),
+            Some("ME-GUID"),
+        )
+        .expect("row");
+        assert!(row.is_draft);
+        assert!(!row.needs_my_review);
+        assert!(!row.waiting_for_others);
+        assert!(!row.ready_to_complete);
+    }
+
+    #[test]
+    fn pipeline_build_row_falls_back_to_status_when_result_is_none_or_empty() {
+        let project = pr_project();
+        for result in [json!("none"), json!("None"), json!(""), json!(null)] {
+            let row = pipeline_build_row(
+                &project,
+                &json!({
+                    "id": 101,
+                    "definition": { "name": "CI" },
+                    "buildNumber": "2026.1",
+                    "result": result,
+                    "status": "inProgress"
+                }),
+            )
+            .expect("row");
+            assert_eq!(row.status, "inProgress");
+        }
     }
 
     #[test]
@@ -231,9 +274,9 @@ mod tests {
     fn project_names_sort_and_deduplicate_case_insensitively() {
         assert_eq!(
             project_names(&json!({ "value": [
-                { "name": "zebra" }, { "name": "Alpha" }, { "name": "alpha" }
+                { "name": "zebra" }, { "name": "Alpha" }, { "name": "alpha" }, { "name": "Équipe" }, { "name": "équipe" }
             ]})),
-            ["Alpha", "zebra"]
+            ["Alpha", "zebra", "Équipe"]
         );
     }
 
@@ -357,6 +400,13 @@ mod tests {
             parse_rfc3339_unix("2024-03-01T00:00:00Z"),
             Some(1_709_251_200)
         );
+    }
+
+    #[test]
+    fn format_rfc3339_utc_round_trips_known_epoch_values() {
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_705_314_600), "2024-01-15T10:30:00Z");
+        assert_eq!(format_rfc3339_utc(1_709_251_200), "2024-03-01T00:00:00Z");
     }
 
     #[test]

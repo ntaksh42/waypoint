@@ -193,12 +193,18 @@ pub(crate) fn is_fresh(
 ) -> bool {
     let synced_at: Option<i64> = conn
         .query_row(
-            "SELECT synced_at FROM sync_state WHERE organization = ?1 AND project = ?2 AND kind = ?3",
+            "SELECT synced_at FROM sync_state
+             WHERE organization = ?1 COLLATE NOCASE AND project = ?2 COLLATE NOCASE AND kind = ?3",
             params![organization, project, kind],
             |row| row.get(0),
         )
         .ok();
-    synced_at.is_some_and(|synced_at| unix_now() - synced_at < max_age.as_secs() as i64)
+    // 時計の巻き戻しで synced_at が未来になった場合は鮮度切れとして再取得する
+    synced_at.is_some_and(|synced_at| {
+        unix_now()
+            .checked_sub(synced_at)
+            .is_some_and(|age| (0..max_age.as_secs() as i64).contains(&age))
+    })
 }
 
 /// 取得を省いてよいか。手動の更新と設定変更後の同期 (`force`) では、
@@ -423,6 +429,24 @@ mod tests {
     fn missing_work_items_table_is_not_an_error() {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
+    }
+
+    #[test]
+    fn future_synced_at_is_treated_as_stale() {
+        let conn = memory_conn();
+        conn.execute(
+            "INSERT INTO sync_state (organization, project, kind, synced_at, synced_by, last_error)
+             VALUES ('org', 'proj', 'pull_requests', ?1, 'devdeck', NULL)",
+            params![unix_now() + 300],
+        )
+        .unwrap();
+        assert!(!is_fresh(
+            &conn,
+            "ORG",
+            "PROJ",
+            KIND_PULL_REQUESTS,
+            Duration::from_secs(600)
+        ));
     }
 
     #[test]
