@@ -49,27 +49,44 @@ impl Index {
 
     /// Quick Launch で最後に選んだのが新しい順の候補 (Recent 区分)。
     /// 使用履歴 (`history.json`) にある候補だけを、由来を問わず集める。
+    /// ブラウザタブは履歴に記録しないため対象外。Windows 設定は有効時のみ
+    /// 静的テーブルから加える。
     fn recent_entries(&self, limit: usize) -> Vec<&Entry> {
-        let mut recent = [
-            (&self.entries, &self.entries_lower),
-            (&self.tabs, &self.tabs_lower),
-            (&self.bookmarks, &self.bookmarks_lower),
-            (&self.history, &self.history_lower),
-            (&self.apps, &self.apps_lower),
-        ]
-        .into_iter()
-        .flat_map(|(source, lower)| source.iter().zip(lower))
-        .filter_map(|(entry, lower)| {
-            let (count, last_used) = self.ranking.rank_lower(entry, &lower.path);
-            (count != u64::MAX).then_some((last_used, entry))
-        })
-        .collect::<Vec<_>>();
-        // 同じ候補が複数の由来 (登録項目と Recent Folders など) に居ることがある
+        let settings = self
+            .windows_settings
+            .then(super::windows_setting_entries)
+            .map(|(entries, _, name_keys)| (entries, name_keys));
+        let sources = [
+            (self.entries.as_slice(), self.entries_lower.as_slice()),
+            (
+                self.terminal_folders.as_slice(),
+                self.terminal_folders_lower.as_slice(),
+            ),
+            (
+                self.editor_folders.as_slice(),
+                self.editor_folders_lower.as_slice(),
+            ),
+            (self.bookmarks.as_slice(), self.bookmarks_lower.as_slice()),
+            (self.history.as_slice(), self.history_lower.as_slice()),
+            (self.apps.as_slice(), self.apps_lower.as_slice()),
+        ];
+        let mut recent = sources
+            .into_iter()
+            .chain(settings)
+            .flat_map(|(source, lower)| source.iter().zip(lower))
+            .filter_map(|(entry, lower)| {
+                let (count, last_used) = self.ranking.rank_lower(entry, &lower.path);
+                (count != u64::MAX).then_some((last_used, entry))
+            })
+            .collect::<Vec<_>>();
         recent.sort_by_key(|(last_used, _)| *last_used);
         let mut seen = std::collections::HashSet::new();
         recent
             .into_iter()
-            .filter(|(_, entry)| seen.insert((entry.path.to_lowercase(), entry.name.as_str())))
+            .filter(|(_, entry)| {
+                // 履歴と同じキー (種別付き、URL は大小文字を保持) で重複を除く
+                crate::quick_launch_history::key_for(entry).is_some_and(|key| seen.insert(key))
+            })
             .map(|(_, entry)| entry)
             .take(limit)
             .collect()

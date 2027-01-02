@@ -37,7 +37,9 @@ pub const REFRESH_MESSAGE: u32 = WM_APP + 2;
 /// Native Messaging host が作る非表示ウィンドウのクラス名。
 pub const HOST_WINDOW_CLASS: PCWSTR = w!("WaypointTabHostWindow");
 /// Native Messaging と `WM_COPYDATA` の双方で受け入れる最大ペイロードサイズ。
-pub const MAX_SNAPSHOT_BYTES: usize = 1_000_000;
+/// Chromium のブラウザ → host 上限 (64 MiB) の内側に収めつつ、タブ数が多い
+/// 環境でも通常の JSON スナップショットが切り捨てられないよう余裕を取る。
+pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
 const NATIVE_HOST_NAME: &str = "com.ntaksh42.waypoint.tabs";
 /// 同梱の拡張 (Waypoint Tab Bridge) の ID。お気に入り編集の host も同じ拡張から接続される。

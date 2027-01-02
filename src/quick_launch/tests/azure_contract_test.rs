@@ -1,7 +1,13 @@
 //! 補完と結果の併記、および Repository の厳密な限定。
 
+use super::super::Index;
 use super::super::search::LowerKeys;
-use super::fixture::index;
+
+fn index() -> Index {
+    let mut index = super::fixture::index();
+    index.azure_enabled = true;
+    index
+}
 
 #[test]
 fn azure_completion_keeps_matching_pull_requests() {

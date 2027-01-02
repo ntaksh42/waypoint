@@ -40,19 +40,34 @@ pub fn evaluate(input: &str) -> Option<String> {
     format_value(value)
 }
 
-/// 2 進小数の誤差 (`0.1+0.2`) を出さないよう有効 15 桁へ丸めて文字列にする。
+/// 2 進小数の誤差 (`0.1+0.2`) を出さないよう丸める。
+/// 2^53 以下の正確な整数は 15 桁丸めで壊さないようそのまま出し、
+/// 極端に大きい / 小さい値は指数表記にする。
 fn format_value(value: f64) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    if value == 0.0 {
+        // -0 は 0 と出す
+        return Some("0".to_string());
+    }
+    let abs = value.abs();
+    // 2^53 (9_007_199_254_740_992) 以下の整数は IEEE 754 で正確に表現できる
+    if value.fract() == 0.0 && abs <= 9_007_199_254_740_992.0 {
+        return Some(format!("{}", value as i64));
+    }
     let rounded: f64 = format!("{value:.14e}").parse().ok()?;
     if !rounded.is_finite() {
-        // 最大値付近では丸めが表現範囲を超えるので、元の値を指数表記で返す。
+        // 最大値付近では丸めが表現範囲を超えるので、元の値を指数表記で返す
         return Some(format!("{value:e}"));
     }
-    // -0 は 0 と出す
-    Some(if rounded == 0.0 {
-        "0".to_string()
-    } else {
-        rounded.to_string()
-    })
+    if rounded == 0.0 {
+        return Some("0".to_string());
+    }
+    if !(1e-6..1e15).contains(&rounded.abs()) {
+        return Some(format!("{rounded:e}"));
+    }
+    Some(rounded.to_string())
 }
 
 struct Parser<'a> {
@@ -190,6 +205,25 @@ mod tests {
             assert_eq!(evaluate(input), None, "{input}");
         }
         assert_eq!(evaluate(&"(".repeat(10_000)), None);
+    }
+
+    #[test]
+    fn preserves_exact_integers_up_to_two_to_the_fifty_third() {
+        assert_eq!(evaluate("2^53-1").as_deref(), Some("9007199254740991"));
+        assert_eq!(
+            evaluate("1000000000000001+1").as_deref(),
+            Some("1000000000000002")
+        );
+        assert_eq!(evaluate("2^53+0").as_deref(), Some("9007199254740992"));
+        assert_eq!(evaluate("0-2^53+1").as_deref(), Some("-9007199254740991"));
+    }
+
+    #[test]
+    fn formats_extreme_magnitudes_in_scientific_notation() {
+        assert_eq!(evaluate("10^308+0").as_deref(), Some("1e308"));
+        assert_eq!(evaluate("10^16+0").as_deref(), Some("1e16"));
+        assert_eq!(evaluate("1/10000000").as_deref(), Some("1e-7"));
+        assert_eq!(evaluate("1/1000000").as_deref(), Some("0.000001"));
     }
 
     #[test]

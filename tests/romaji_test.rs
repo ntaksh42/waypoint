@@ -34,3 +34,20 @@ fn does_not_match_kanji_names() {
 fn does_not_match_unrelated_reading() {
     assert!(!kana_name_matches("かいはつ", "shiryou"));
 }
+
+#[test]
+fn converts_double_n_before_vowels_and_consonants() {
+    assert_eq!(to_hiragana("minna"), "みんな");
+    assert_eq!(to_hiragana("konnichiwa"), "こんにちわ");
+    assert_eq!(to_hiragana("konnichiha"), "こんにちは");
+    assert_eq!(to_hiragana("anna"), "あんな");
+    assert_eq!(to_hiragana("sennin"), "せんにん");
+    assert_eq!(to_hiragana("shinnin"), "しんにん");
+    assert_eq!(to_hiragana("konnya"), "こんにゃ");
+    assert_eq!(to_hiragana("kannji"), "かんじ");
+    assert_eq!(to_hiragana("konnbini"), "こんびに");
+    assert_eq!(to_hiragana("ann"), "あん");
+    assert_eq!(to_hiragana("nn"), "ん");
+    assert!(kana_name_matches("みんな", "minna"));
+    assert!(kana_name_matches("あんな", "anna"));
+}

@@ -12,15 +12,28 @@ use crate::config::OpenMode;
 /// `/` を `\` に揃える。`X:\` か `\\server` で始まるものだけを通す。
 /// 相対パス・`C:` 単独・URL は通さない (誤爆防止)。
 pub fn normalize_path_input(query: &str) -> Option<String> {
-    let trimmed = query.trim().trim_matches('"').trim();
+    let trimmed = query.trim();
+    let trimmed = if let Some(inner) = trimmed.strip_prefix('"') {
+        inner.strip_suffix('"')?.trim()
+    } else {
+        trimmed
+    };
+    if trimmed.contains('"') {
+        return None;
+    }
     let path = trimmed.replace('/', "\\");
     let mut chars = path.chars();
     let first = chars.next()?;
     let is_drive =
         first.is_ascii_alphabetic() && chars.next() == Some(':') && chars.next() == Some('\\');
-    let is_unc = path
-        .strip_prefix(r"\\")
-        .is_some_and(|server| !server.is_empty() && !server.starts_with('\\'));
+    let is_unc = path.strip_prefix(r"\\").is_some_and(|server| {
+        !server.is_empty()
+            && !server.starts_with('\\')
+            && !server.starts_with("?\\")
+            && !server.starts_with(".\\")
+            && server != "?"
+            && server != "."
+    });
     (is_drive || is_unc).then_some(path)
 }
 
@@ -32,8 +45,11 @@ pub fn path_entry(query: &str) -> Option<Entry> {
         .rsplit('\\')
         .next()
         .unwrap_or("");
-    // ルート (`C:\`) と UNC の先頭 (`\\server`) はセグメント名が名前にならない
-    let name = if last.is_empty() || last.ends_with(':') {
+    // ルート (`C:\`) と UNC の先頭 (`\\server` / `\\server\`) はセグメント名が名前にならない
+    let is_unc_server = path
+        .strip_prefix(r"\\")
+        .is_some_and(|rest| !rest.trim_end_matches('\\').contains('\\'));
+    let name = if last.is_empty() || last.ends_with(':') || is_unc_server {
         path.clone()
     } else {
         last.to_string()
@@ -55,10 +71,10 @@ pub fn parent_path(path: &str) -> Option<String> {
     let trimmed = path.trim_end_matches('\\');
     let cut = trimmed.rfind('\\')?;
     let parent = &trimmed[..=cut];
-    // UNC は共有名より手前へは上がらない (`server\` のように区切りが 2 つ未満)
+    // UNC は共有名より手前へは上がらない (空セグメントを除いて 2 要素未満)
     let is_above_share = parent
         .strip_prefix("\\\\")
-        .is_some_and(|unc| unc.matches('\\').count() < 2);
+        .is_some_and(|unc| unc.split('\\').filter(|s| !s.is_empty()).count() < 2);
     (!is_above_share).then(|| parent.to_string())
 }
 

@@ -30,6 +30,7 @@ fn pr(id: u32, title: &'static str) -> Pr {
 
 fn index_with(prs: &[Pr]) -> Index {
     let mut index = index();
+    index.azure_enabled = true;
     index.azure.clear();
     index.azure_work_items.clear();
     index.azure_work_items_lower.clear();

@@ -172,6 +172,7 @@ fn refresh_azure_keeps_apps_bookmarks_history_and_folders() {
         )],
     };
     index.refresh_azure_candidates(&config.settings.quick_launch, groups.clone());
+    index.azure_enabled = true;
 
     // 同じ候補の差し替えは「変化なし」になり、一覧を描き直さない
     let settings = &config.settings.quick_launch;
@@ -305,10 +306,45 @@ fn lightweight_refreshes_keep_browser_tabs() {
 }
 
 #[test]
+fn refresh_config_items_clears_azure_cache_when_disabled_and_rebuilds_shortcuts() {
+    let mut config = config_without_live_scans();
+    config.settings.quick_launch.azure_devops.enabled = false;
+    let mut index = Index::build(&config, &Menus::default());
+    config.settings.quick_launch.azure_devops.enabled = true;
+    index.azure_enabled = true;
+    index.refresh_azure_candidates(
+        &config.settings.quick_launch,
+        crate::azure_devops::CachedCandidateGroups {
+            pull_requests: vec![azure_candidate(
+                crate::azure_devops::Kind::PullRequest,
+                "PR 7: Cached PR",
+            )],
+            work_items: vec![azure_candidate(
+                crate::azure_devops::Kind::WorkItem,
+                "9: Cached WI",
+            )],
+        },
+    );
+    assert!(!index.azure_shortcuts.is_empty());
+    assert_eq!(index.search("az pr cached").len(), 1);
+
+    config.settings.quick_launch.azure_devops.enabled = false;
+    index.refresh_config_items(&config, &Menus::default());
+    assert!(index.azure.is_empty());
+    assert!(index.azure_work_items.is_empty());
+    assert!(index.azure_work_items_lower.is_empty());
+    assert!(index.azure_shortcuts.is_empty());
+    assert!(index.search("az pr cached").is_empty());
+}
+
+#[test]
 fn a_live_work_item_replaces_the_older_title_and_state_in_the_search_cache() {
     use crate::azure_devops::Kind;
 
-    let mut index = Index::default();
+    let mut index = Index {
+        azure_enabled: true,
+        ..Index::default()
+    };
     let mut cached = azure_candidate(Kind::WorkItem, "42: Previous title");
     cached.status = "Closed".into();
     cached.url = "https://dev.azure.com/org/project/_workitems/edit/42".into();

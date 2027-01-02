@@ -125,7 +125,7 @@ pub fn azure_command(query: &str) -> Option<(AzureCommand, &str)> {
 /// ように、属性名やコマンド名と同じ語を検索語として渡すための逃げ道。
 fn unquote(text: &str) -> &str {
     let text = text.strip_prefix('"').unwrap_or(text);
-    text.strip_suffix('"').unwrap_or(text)
+    text.trim_end().strip_suffix('"').unwrap_or(text)
 }
 
 /// 空白区切りの先頭トークンを、既知の属性トークンである間だけ剥がしていく。
@@ -441,6 +441,17 @@ mod tests {
         assert_eq!(
             azure_command("az \"build fix\""),
             Some((AzureCommand::All, "build fix"))
+        );
+        assert_eq!(
+            azure_command("az \"build\"   "),
+            Some((AzureCommand::All, "build"))
+        );
+        assert_eq!(
+            azure_command("az pr \"draft fix\"  "),
+            Some((
+                AzureCommand::PullRequests(PullRequestFilter::default()),
+                "draft fix"
+            ))
         );
         assert_eq!(
             azure_command("az \"new feature"),

@@ -73,7 +73,6 @@ const ROMAJI_TABLE: &[(&str, &str)] = &[
     ("ji", "じ"),
     ("zi", "じ"),
     ("wo", "を"),
-    ("nn", "ん"),
     ("ka", "か"),
     ("ki", "き"),
     ("ku", "く"),
@@ -154,6 +153,17 @@ pub fn to_hiragana(input: &str) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
+        // 撥音 `nn`: 後続が母音・y のときは 1 文字だけ「ん」にして残りをな行/にゃ行へ回す
+        // (例: `minna` -> `みんな`, `konnichiwa` -> `こんにちわ`)。
+        // 末尾やそれ以外の子音の前では 2 文字まとめて「ん」にする。
+        if i + 1 < chars.len() && chars[i] == 'n' && chars[i + 1] == 'n' {
+            out.push('ん');
+            let followed_by_vowel_or_y = chars
+                .get(i + 2)
+                .is_some_and(|ch| matches!(ch, 'a' | 'i' | 'u' | 'e' | 'o' | 'y'));
+            i += if followed_by_vowel_or_y { 1 } else { 2 };
+            continue;
+        }
         // 促音: 子音の連続 (nを除く) は「っ」+ 次の綴りへ
         if i + 1 < chars.len()
             && chars[i] == chars[i + 1]

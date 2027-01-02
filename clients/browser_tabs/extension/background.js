@@ -8,8 +8,27 @@ const HOST_NAME = "com.ntaksh42.waypoint.tabs";
 const browser = navigator.userAgent.includes("Edg/") ? "edge" : "chrome";
 let port;
 let snapshotTimer;
+let retryTimer;
+let connectTimer;
+let retryDelayMs = 1000;
+
+function clearRetry() {
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+}
+
+function scheduleRetry() {
+  clearRetry();
+  const delay = retryDelayMs;
+  retryDelayMs = Math.min(retryDelayMs * 2, 10000);
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    sendSnapshot();
+  }, delay);
+}
 
 function scheduleSnapshot() {
+  clearRetry();
   clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(sendSnapshot, 120);
 }
@@ -47,22 +66,47 @@ async function focusTab(message) {
   }
 }
 
+function scheduleConnect() {
+  clearTimeout(connectTimer);
+  connectTimer = setTimeout(() => {
+    connectTimer = undefined;
+    connect();
+  }, 1000);
+}
+
 function connect() {
+  clearRetry();
+  clearTimeout(connectTimer);
+  connectTimer = undefined;
+  retryDelayMs = 1000;
   try {
     port = chrome.runtime.connectNative(HOST_NAME);
   } catch {
     port = undefined;
-    setTimeout(connect, 1000);
+    scheduleConnect();
     return;
   }
   port.onMessage.addListener((message) => {
     if (message.type === "focus") focusTab(message);
     if (message.type === "resend") scheduleSnapshot();
-    if (message.type === "ack" && !message.connected) setTimeout(sendSnapshot, 1000);
+    if (message.type === "ack") {
+      if (message.connected) {
+        clearRetry();
+        retryDelayMs = 1000;
+      } else if (message.error === "snapshot_too_large") {
+        // 同じ過大スナップショットを送り直さない (次のタブ変更まで待つ)
+        clearRetry();
+        retryDelayMs = 1000;
+      } else {
+        scheduleRetry();
+      }
+    }
   });
   port.onDisconnect.addListener(() => {
     port = undefined;
-    setTimeout(connect, 1000);
+    clearRetry();
+    retryDelayMs = 1000;
+    scheduleConnect();
   });
   scheduleSnapshot();
 }

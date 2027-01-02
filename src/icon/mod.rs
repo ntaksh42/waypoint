@@ -274,6 +274,11 @@ fn make_room(cache: &mut HashMap<String, Cached>) {
     if cache.len() < MAX_ENTRIES {
         return;
     }
+    // 期限内の失敗記憶でも、生きているビットマップハンドルを消すより先に捨てる
+    cache.retain(|_, entry| matches!(entry, Cached::Bitmap(..)));
+    if cache.len() < MAX_ENTRIES {
+        return;
+    }
     let mut by_use: Vec<(u64, String)> = cache
         .iter()
         .filter_map(|(key, entry)| match entry {
@@ -288,10 +293,6 @@ fn make_room(cache: &mut HashMap<String, Cached>) {
                 let _ = DeleteObject(HBITMAP(raw as *mut _).into());
             }
         }
-    }
-    // 失敗の記憶だけで埋まっている場合は、それらを捨てて空きを作る
-    if cache.len() >= MAX_ENTRIES {
-        cache.retain(|_, entry| matches!(entry, Cached::Bitmap(..)));
     }
 }
 
@@ -359,6 +360,22 @@ mod tests {
             }
         }
         assert!(CACHE.with(|cache| cache.borrow().len()) <= MAX_ENTRIES);
+        clear_cache();
+    }
+
+    #[test]
+    fn unexpired_failures_are_dropped_before_any_bitmap() {
+        clear_cache();
+        store_bitmap("keep", Some(bitmap()));
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            for i in 0..MAX_ENTRIES - 1 {
+                cache.insert(format!("failed-{i}"), Cached::Failed(Instant::now()));
+            }
+        });
+        store_bitmap("new", Some(bitmap()));
+        assert!(contains("keep"));
+        assert!(contains("new"));
         clear_cache();
     }
 
