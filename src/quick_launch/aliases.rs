@@ -43,8 +43,8 @@ impl Index {
         });
         let after_name_prefix = results
             .iter()
-            .rposition(|entry| entry.name.to_lowercase().starts_with(&term))
-            .map_or(0, |position| position + 1);
+            .position(|entry| !entry.name.to_lowercase().starts_with(&term))
+            .unwrap_or(results.len());
         results.splice(after_name_prefix..after_name_prefix, prefix);
         results.splice(0..0, exact);
         results.truncate(limit);
@@ -154,5 +154,48 @@ fn same_path_lower(path: &str, lower: &str) -> bool {
         path.eq_ignore_ascii_case(lower)
     } else {
         path.to_lowercase() == lower
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::OpenMode;
+
+    fn folder(name: &str, path: &str) -> Entry {
+        Entry {
+            name: name.into(),
+            breadcrumb: String::new(),
+            path: path.into(),
+            action: Action::OpenFolder(OpenMode::Reuse),
+            branch: None,
+            azure: None,
+        }
+    }
+
+    #[test]
+    fn prefix_alias_precedes_tier2_match_before_later_custom_source_prefix() {
+        let mut index = Index::default();
+        let aliased = folder("Other", r"E:\other");
+        index.entries.push(aliased.clone());
+        index.aliases.set(&aliased, vec!["wpx".into()]);
+        // Custom 並び順ではフォルダの tier 2 がアプリの tier 1 より前に来ることがある
+        let results = vec![
+            folder("wp", r"E:\wp"),
+            folder("wp-docs", r"E:\wp-docs"),
+            folder("my-wp", r"E:\my-wp"),
+            Entry {
+                name: "wpterm".into(),
+                breadcrumb: String::new(),
+                path: r"C:\apps\wpterm.exe".into(),
+                action: Action::LaunchApp,
+                branch: None,
+                azure: None,
+            },
+        ];
+
+        let applied = index.apply_aliases("wp", results, 24);
+        let names: Vec<_> = applied.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["wp", "wp-docs", "Other", "my-wp", "wpterm"]);
     }
 }

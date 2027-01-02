@@ -224,16 +224,49 @@ fn read_file_ends(mut file: File, len: u64) -> Option<(String, String)> {
 /// それぞれ末尾側の最新を先に見る。作業フォルダはどちらの端にも無ければ
 /// 読み取り失敗 (再開には作業フォルダが要る)。
 fn parse_claude(head: &str, tail: &str) -> Option<Parsed> {
-    let cwd =
-        json_string_last(tail, "\"cwd\":\"").or_else(|| json_string_last(head, "\"cwd\":\""))?;
-    let title = ["\"customTitle\":\"", "\"aiTitle\":\""]
+    let cwd = find_claude_field(head, tail, "cwd", |s| !s.is_empty())?;
+    let title = ["customTitle", "aiTitle"]
         .iter()
-        .find_map(|key| {
-            json_string_last(tail, key)
-                .or_else(|| json_string_last(head, key))
-                .filter(|title| !title.trim().is_empty())
-        });
+        .find_map(|field| find_claude_field(head, tail, field, |s| !s.trim().is_empty()));
     Some(Parsed { title, cwd })
+}
+
+/// 完全な JSONL 行から最上位フィールドを優先して探し、無ければチャンク境界で
+/// 途切れた行に限定してフォールバックする (`tool_use.input` 等の入れ子で上書きされない)。
+fn find_claude_field(
+    head: &str,
+    tail: &str,
+    field: &str,
+    accept: impl Fn(&str) -> bool,
+) -> Option<String> {
+    top_level_string_last(tail, field, &accept)
+        .or_else(|| top_level_string_last(head, field, &accept))
+        .or_else(|| {
+            let quoted_key = format!("\"{field}\":\"");
+            truncated_string_last(tail, &quoted_key, &accept)
+                .or_else(|| truncated_string_last(head, &quoted_key, &accept))
+        })
+}
+
+fn top_level_string_last(text: &str, field: &str, accept: impl Fn(&str) -> bool) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+        value
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| accept(s))
+            .map(str::to_string)
+    })
+}
+
+fn truncated_string_last(text: &str, key: &str, accept: impl Fn(&str) -> bool) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (trimmed.starts_with('{') && trimmed.ends_with('}')) {
+            return None;
+        }
+        json_string_last_matching(line, key, &accept)
+    })
 }
 
 /// `session_index.jsonl` の id → `thread_name`。改名は追記されるので後勝ち。
@@ -255,10 +288,14 @@ fn parse_codex_index(text: &str) -> HashMap<String, String> {
 /// 行全体を JSON として解釈しないのは、読み取り範囲の境目で行が途中から
 /// 始まる・途中で切れることがあるため。本文中に同じ並びがあっても
 /// JSON 文字列の中では `\"` にエスケープされているので誤一致しない。
-fn json_string_last(text: &str, key: &str) -> Option<String> {
+fn json_string_last_matching(
+    text: &str,
+    key: &str,
+    accept: impl Fn(&str) -> bool,
+) -> Option<String> {
     let key = key.strip_suffix(":\"")?;
     text.rmatch_indices(key)
-        .find_map(|(at, _)| json_string_field(&text[at + key.len()..]))
+        .find_map(|(at, _)| json_string_field(&text[at + key.len()..]).filter(|s| accept(s)))
 }
 
 fn json_string_after(text: &str, key: &str) -> Option<String> {

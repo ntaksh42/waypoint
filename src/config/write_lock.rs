@@ -10,7 +10,7 @@ use windows::core::PCWSTR;
 // 設定画面 (ConfigStore.cs) と保存処理を直列化する。
 #[cfg(not(test))]
 const MUTEX_NAME: PCWSTR = windows::core::w!(r"Local\waypoint_config_write");
-const WAIT_MS: u32 = 50;
+const WAIT_MS: u32 = 2000;
 
 pub(super) struct ConfigWriteLock(HANDLE);
 

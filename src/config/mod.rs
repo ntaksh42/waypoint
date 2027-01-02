@@ -3,6 +3,7 @@
 //! 設定は `%APPDATA%\waypoint\config.json` に置く単一 JSON。
 //! 手編集を想定するため、項目順を保つ (serde_json の preserve_order) 。
 
+mod atomic;
 mod azure_optimization;
 mod defaults;
 mod expand;
@@ -18,6 +19,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub(crate) use atomic::write_atomic;
+use atomic::{replace_atomic, write_synced};
 
 pub(crate) use azure_optimization::save_azure_optimization;
 use defaults::default_config;
@@ -252,9 +256,41 @@ fn favorite_path_key(path: &str, variables: &BTreeMap<String, String>) -> (Strin
     // 展開できなかった古い項目で、同じ実パスの登録を妨げない。
     let expanded = expand(path, variables);
     (
-        expanded.as_deref().unwrap_or(path).to_lowercase(),
+        normalize_favorite_path(expanded.as_deref().unwrap_or(path)),
         expanded.is_some(),
     )
+}
+
+/// 区切り文字を `\` に揃え、ルート (`C:\` や `\\server\share\`) 以外の末尾区切りを落とす。
+fn normalize_favorite_path(path: &str) -> String {
+    let mut normalized = path.replace('/', "\\").to_lowercase();
+    let min_len = root_prefix_len(&normalized);
+    while normalized.len() > min_len && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    normalized
+}
+
+fn root_prefix_len(lower_backslash: &str) -> usize {
+    let bytes = lower_backslash.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        return 3;
+    }
+    if let Some(rest) = lower_backslash.strip_prefix("\\\\") {
+        let mut parts = rest.splitn(3, '\\');
+        if let (Some(server), Some(share)) = (parts.next(), parts.next())
+            && !server.is_empty()
+            && !share.is_empty()
+        {
+            let share_end = 2 + server.len() + 1 + share.len();
+            return if bytes.get(share_end) == Some(&b'\\') {
+                share_end + 1
+            } else {
+                share_end
+            };
+        }
+    }
+    1
 }
 
 fn contains_path(
@@ -320,30 +356,34 @@ pub fn load() -> LoadOutcome {
 
 fn load_at(path: &Path) -> LoadOutcome {
     let shared_path = path.with_file_name("shared.json");
-    if !path.exists() {
-        // `write_atomic` は「.bak へ退避 → tmp を本配置へ rename」の 2 段階。
-        // 前者が終わった直後にクラッシュ/電源断すると config.json が消え、
-        // ここで無条件にデフォルトへ再シードするとユーザー設定が丸ごと
-        // 失われる。.bak.json が残っていればまずそちらを試す
-        let bak = path.with_extension("bak.json");
-        if let Ok(text) = std::fs::read_to_string(&bak)
-            && let Ok(mut cfg) = parse_json::<Config>(&text)
-        {
-            crate::panic_log::record(
-                "config.json が見つからず .bak.json から復元した (中断された保存の可能性)",
-            );
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // `write_atomic` は「.bak へ退避 → tmp を本配置へ rename」の 2 段階。
+            // 前者が終わった直後にクラッシュ/電源断すると config.json が消え、
+            // ここで無条件にデフォルトへ再シードするとユーザー設定が丸ごと
+            // 失われる。.bak.json が残っていればまずそちらを試す
+            let bak = path.with_extension("bak.json");
+            if let Ok(text) = std::fs::read_to_string(&bak)
+                && let Ok(mut cfg) = parse_json::<Config>(&text)
+            {
+                crate::panic_log::record(
+                    "config.json が見つからず .bak.json から復元した (中断された保存の可能性)",
+                );
+                apply_shared_settings(&mut cfg, &shared_path);
+                return LoadOutcome::Loaded(cfg);
+            }
+            // 別 PC から持ち込んだ共有設定は取り込むだけで、元のファイルを残す。
+            let mut cfg = default_config();
             apply_shared_settings(&mut cfg, &shared_path);
-            return LoadOutcome::Loaded(cfg);
+            match save_at(path, &cfg, true) {
+                Ok(()) => return LoadOutcome::Created(cfg),
+                // 先に設定画面が作成した場合は、作成済みの設定を読む。
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return LoadOutcome::Failed(format!("既定設定の書き出しに失敗: {e}")),
+            }
         }
-        // 別 PC から持ち込んだ共有設定は取り込むだけで、元のファイルを残す。
-        let mut cfg = default_config();
-        apply_shared_settings(&mut cfg, &shared_path);
-        match save_at(path, &cfg, true) {
-            Ok(()) => return LoadOutcome::Created(cfg),
-            // 先に設定画面が作成した場合は、作成済みの設定を読む。
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return LoadOutcome::Failed(format!("既定設定の書き出しに失敗: {e}")),
-        }
+        Err(e) => return LoadOutcome::Failed(format!("config.json を確認できない: {e}")),
     }
 
     match std::fs::read_to_string(path) {
@@ -426,39 +466,6 @@ fn save_shared_settings(path: &Path, settings: &Settings) -> std::io::Result<()>
     }
     let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
     write_atomic(path, &text)
-}
-
-/// クラッシュや電源断でファイルが途中状態にならないよう、
-/// temp に書いてから置換する。書き込み中の中断では既存ファイルが無傷で残る。
-pub(crate) fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)?;
-    if path.exists() {
-        // ReplaceFileW なら既存ファイルを残したまま原子的に差し替えられる。
-        // std::fs::rename(tmp, path) は Windows では既存 path を上書きできない
-        let bak = path.with_extension("bak.json");
-        use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Storage::FileSystem::{REPLACEFILE_WRITE_THROUGH, ReplaceFileW};
-        use windows::core::PCWSTR;
-
-        let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let tmp_wide: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
-        let bak_wide: Vec<u16> = bak.as_os_str().encode_wide().chain(Some(0)).collect();
-        unsafe {
-            ReplaceFileW(
-                PCWSTR(path_wide.as_ptr()),
-                PCWSTR(tmp_wide.as_ptr()),
-                PCWSTR(bak_wide.as_ptr()),
-                REPLACEFILE_WRITE_THROUGH,
-                None,
-                None,
-            )
-            .map_err(std::io::Error::other)?;
-        }
-        Ok(())
-    } else {
-        std::fs::rename(&tmp, path)
-    }
 }
 
 /// 変数を解決できない項目を洗い出す (FR-5.4) 。

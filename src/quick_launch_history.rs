@@ -16,6 +16,7 @@ use crate::quick_launch::{Action, Entry};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct History {
+    #[serde(default)]
     entries: HashMap<String, HistoryEntry>,
     /// 検索語ごとの選択 (FR-9.5.4)。キーは `"{検索語}\t{kind}|{path}"`。
     #[serde(default)]
@@ -43,18 +44,30 @@ fn history_path() -> Option<PathBuf> {
     dirs::config_dir().map(|path| path.join("waypoint").join("quick_launch_history.json"))
 }
 
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
 fn load() -> History {
     let Some(path) = history_path() else {
         return History::default();
     };
-    load_from(&path)
+    load_from(&path).unwrap_or_else(|e| {
+        crate::panic_log::record(&format!("failed to load quick launch history: {e}"));
+        History::default()
+    })
 }
 
-fn load_from(path: &Path) -> History {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+fn load_from(path: &Path) -> std::io::Result<History> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(History::default()),
+        Err(e) => return Err(e),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).map_err(std::io::Error::other)
 }
 
 fn save(history: &History, path: &Path) -> std::io::Result<()> {
@@ -81,6 +94,10 @@ fn prune(history: &mut History, now: u64) {
 }
 
 fn prune_records(records: &mut HashMap<String, HistoryEntry>, limit: usize, now: u64) {
+    // 未来の時刻で期限切れや上限追い出しを回避しないよう、現在時刻までに丸める。
+    for record in records.values_mut() {
+        record.last_used = record.last_used.min(now);
+    }
     records.retain(|_, record| now.saturating_sub(record.last_used) <= MAX_AGE_SECS);
     let excess = records.len().saturating_sub(limit);
     if excess == 0 {
@@ -198,24 +215,29 @@ fn count_selection(records: &mut HashMap<String, HistoryEntry>, key: String, now
         count: 0,
         last_used: 0,
     });
-    record.count += 1;
+    record.count = record.count.saturating_add(1);
     record.last_used = now;
 }
 
 impl HistoryRecorder {
     fn record(&self, key: String, pick: Option<String>, path: &Path) {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs());
-        let mut history = load_from(path);
+        let now = current_unix_secs();
+        let mut history = match load_from(path) {
+            Ok(history) => history,
+            Err(e) => {
+                // 読込/解析失敗時に空で上書きすると履歴と .bak.json を失うため中断する。
+                crate::panic_log::record(&format!("failed to load quick launch history: {e}"));
+                return;
+            }
+        };
         if let Some(pick) = pick {
             count_selection(&mut history.query_picks, pick, now);
         }
         count_selection(&mut history.entries, key, now);
         prune(&mut history, now);
         if save(&history, path).is_ok() {
-            let ranking = Ranking::from_history(history);
+            let ranking = Ranking::from_history_at(history, now);
             // 変換と古い索引の破棄はロックの外で行い、表示時は Arc を取得するだけ。
             let old = self
                 .latest
@@ -261,7 +283,7 @@ fn insert_record(records: &mut RecordsByKind, key: &str, record: HistoryEntry) {
     }
 }
 
-fn rank_in(records: &RecordsByKind, entry: &Entry, path_lower: &str) -> UsageRank {
+fn rank_in(records: &RecordsByKind, entry: &Entry, path_lower: &str, now: u64) -> UsageRank {
     let Some(kind) = key_kind(&entry.action) else {
         return UNUSED;
     };
@@ -277,7 +299,10 @@ fn rank_in(records: &RecordsByKind, entry: &Entry, path_lower: &str) -> UsageRan
         by_path.get(path_lower)
     };
     match record {
-        Some(record) => (u64::MAX - record.count, u64::MAX - record.last_used),
+        Some(record) => (
+            u64::MAX - record.count,
+            u64::MAX - record.last_used.min(now),
+        ),
         None => UNUSED,
     }
 }
@@ -292,13 +317,26 @@ fn rank_in(records: &RecordsByKind, entry: &Entry, path_lower: &str) -> UsageRan
 /// ヒープ確保が発生していた。`path_lower` は呼び出し側で事前計算済みなので、
 /// 内側マップを path_lower で直接引ければ確保なしでルックアップできる
 /// (1万件規模の候補で実測、空クエリ/プレフィックス検索時に体感差)。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Ranking {
     entries: Arc<RecordsByKind>,
     /// 検索語ごとの選択 (FR-9.5.4)。
     query_picks: Arc<HashMap<String, Arc<RecordsByKind>>>,
     /// `for_query` で選んだ、今の入力での選択。
     picks: Option<Arc<RecordsByKind>>,
+    /// 未来の `last_used` が先頭に張り付かないよう丸める基準時刻。
+    now: u64,
+}
+
+impl Default for Ranking {
+    fn default() -> Self {
+        Self {
+            entries: Arc::default(),
+            query_picks: Arc::default(),
+            picks: None,
+            now: u64::MAX,
+        }
+    }
 }
 
 impl Ranking {
@@ -311,6 +349,10 @@ impl Ranking {
     }
 
     fn from_history(history: History) -> Self {
+        Self::from_history_at(history, current_unix_secs())
+    }
+
+    fn from_history_at(history: History, now: u64) -> Self {
         let mut entries = RecordsByKind::new();
         for (key, record) in history.entries {
             insert_record(&mut entries, &key, record);
@@ -331,6 +373,7 @@ impl Ranking {
                     .collect(),
             ),
             picks: None,
+            now,
         }
     }
 
@@ -353,7 +396,7 @@ impl Ranking {
     pub(crate) fn pick_rank(&self, entry: &Entry, path_lower: &str) -> UsageRank {
         self.picks
             .as_ref()
-            .map_or(UNUSED, |picks| rank_in(picks, entry, path_lower))
+            .map_or(UNUSED, |picks| rank_in(picks, entry, path_lower, self.now))
     }
 
     /// (使用回数の少ない順, 最終選択が古い順) のタプル。
@@ -366,7 +409,7 @@ impl Ranking {
     /// 薄れる (候補数百件規模でキー入力のたびに走る経路のため、実測で
     /// 体感できる差になる)。URL の場合は元の `entry.path` で参照する。
     pub fn rank_lower(&self, entry: &Entry, path_lower: &str) -> (u64, u64) {
-        rank_in(&self.entries, entry, path_lower)
+        rank_in(&self.entries, entry, path_lower, self.now)
     }
 
     /// テスト専用。`query` と入力して entry を選んだ回数を直接与える。

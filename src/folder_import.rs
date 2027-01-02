@@ -58,11 +58,14 @@ pub fn scan(root: &Path, max_depth: usize) -> io::Result<FolderNode> {
     scan_node(root, max_depth)
 }
 
-fn scan_node(path: &Path, remaining_depth: usize) -> io::Result<FolderNode> {
-    let name = path
-        .file_name()
+fn folder_name(path: &Path) -> String {
+    path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn scan_node(path: &Path, remaining_depth: usize) -> io::Result<FolderNode> {
+    let name = folder_name(path);
     let mut children = Vec::new();
 
     if remaining_depth > 0 {
@@ -73,10 +76,16 @@ fn scan_node(path: &Path, remaining_depth: usize) -> io::Result<FolderNode> {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if file_type.is_dir()
-                && !file_type.is_symlink()
-                && let Ok(child) = scan_node(&entry.path(), remaining_depth - 1)
-            {
+            if file_type.is_dir() && !file_type.is_symlink() {
+                let child_path = entry.path();
+                // 子フォルダの読み取りに失敗しても一覧から落とさず、葉ノードとして残す。
+                let child =
+                    scan_node(&child_path, remaining_depth - 1).unwrap_or_else(|_| FolderNode {
+                        name: folder_name(&child_path),
+                        path: child_path,
+                        included: true,
+                        children: Vec::new(),
+                    });
                 children.push(child);
             }
         }
@@ -98,5 +107,32 @@ fn folder_item(name: String, path: &Path) -> Item {
         open: None,
         icon: None,
         show_branch: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn child_node(path: PathBuf, remaining_depth: usize) -> FolderNode {
+        scan_node(&path, remaining_depth).unwrap_or_else(|_| FolderNode {
+            name: folder_name(&path),
+            path,
+            included: true,
+            children: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn unreadable_child_directory_is_kept_as_a_leaf_node() {
+        let missing = std::env::temp_dir().join(format!(
+            "waypoint-folder-import-missing-{:x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        let node = child_node(missing.clone(), 2);
+        assert_eq!(node.path, missing);
+        assert!(node.included);
+        assert!(node.children.is_empty());
+        assert_eq!(node.included_count(), 1);
     }
 }
