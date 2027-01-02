@@ -3,17 +3,20 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Waypoint.Settings.Bookmarks.ViewModels;
 
 namespace Waypoint.Settings.Bookmarks.Views;
 
-/// <summary>メイン画面。表示と操作は ViewModel に任せ、ここには WPF の部品に直接触れる処理 (ドラッグ、フォーカス、セル編集の受け渡し) だけを置く。</summary>
+/// <summary>メイン画面。表示と操作は ViewModel に任せ、ここには WPF の部品に直接触れる処理 (ドラッグ、フォーカス、検索 debounce、セル編集の受け渡し) だけを置く。</summary>
 internal sealed partial class BookmarkEditorWindow : Window
 {
     private const string RowsDragFormat = "favorites-editor/rows";
     private const string FolderDragFormat = "favorites-editor/folder";
+    private static readonly TimeSpan _searchDebounceDelay = TimeSpan.FromMilliseconds(120);
 
     private readonly BookmarkEditorViewModel _viewModel;
+    private readonly DispatcherTimer _searchTimer;
 
     private Point _dragOrigin;
     private int _dragOriginEpoch;
@@ -21,14 +24,34 @@ internal sealed partial class BookmarkEditorWindow : Window
     private bool _rowDragPending;
     private FolderViewModel? _folderDragCandidate;
     private int _editVersion;
+    private bool _syncingSearchBox;
 
     public BookmarkEditorWindow(BookmarkEditorViewModel viewModel)
     {
         InitializeComponent();
         DataContext = _viewModel = viewModel;
+        _searchTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = _searchDebounceDelay };
+        _searchTimer.Tick += (_, _) =>
+        {
+            _searchTimer.Stop();
+            _viewModel.SearchText = SearchBox.Text;
+        };
+        viewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(BookmarkEditorViewModel.SearchText)) return;
+            if (SearchBox.Text == _viewModel.SearchText) return;
+            _syncingSearchBox = true;
+            try
+            {
+                _searchTimer.Stop();
+                SearchBox.Text = _viewModel.SearchText;
+            }
+            finally { _syncingSearchBox = false; }
+        };
         PreviewKeyDown += OnPreviewKeyDown;
         Deactivated += (_, _) => ClearPendingDrag();
         LostMouseCapture += (_, _) => ClearPendingDrag();
+        Closed += (_, _) => _searchTimer.Stop();
     }
 
     private void ClearPendingDrag()
@@ -45,17 +68,87 @@ internal sealed partial class BookmarkEditorWindow : Window
         e.Handled = true;
     }
 
+    // ---- 検索 (debounce) ----
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingSearchBox) return;
+        _searchTimer.Stop();
+        _searchTimer.Start();
+    }
+
+    private void SearchBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        ClearFilterAndFocusList();
+        e.Handled = true;
+    }
+
+    private void ClearFilter_Click(object sender, RoutedEventArgs e) => ClearFilterAndFocusList();
+
+    private void ClearFilterAndFocusList()
+    {
+        _searchTimer.Stop();
+        _syncingSearchBox = true;
+        try { SearchBox.Text = ""; }
+        finally { _syncingSearchBox = false; }
+        _viewModel.ClearFilterCommand.Execute(null);
+    }
+
+    // ---- キーボード操作 ----
+
     internal static bool ShouldHandleDeleteKey(Key key, ModifierKeys modifiers, bool editingTextBox) =>
         key == Key.Delete && modifiers == ModifierKeys.None && !editingTextBox;
+
+    private void FolderTree_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.F2 && _viewModel.RenameFolderCommand.CanExecute(null))
+        {
+            _viewModel.RenameFolderCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Delete && _viewModel.DeleteFolderCommand.CanExecute(null))
+        {
+            _viewModel.DeleteFolderCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
 
     private void RowList_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         var editingTextBox = FindAncestor<TextBox>(e.OriginalSource as DependencyObject) is not null
             || Keyboard.FocusedElement is TextBox;
-        if (!ShouldHandleDeleteKey(e.Key, Keyboard.Modifiers, editingTextBox)) return;
-        if (!_viewModel.DeleteRowsCommand.CanExecute(null)) return;
-        _viewModel.DeleteRowsCommand.Execute(null);
-        e.Handled = true;
+        if (ShouldHandleDeleteKey(e.Key, Keyboard.Modifiers, editingTextBox))
+        {
+            if (!_viewModel.DeleteRowsCommand.CanExecute(null)) return;
+            _viewModel.DeleteRowsCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (editingTextBox) return;
+
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None && _viewModel.OpenUrlsCommand.CanExecute(null))
+        {
+            _viewModel.OpenUrlsCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None
+                 && (SearchBox.Text.Length > 0 || _viewModel.DuplicatesOnly))
+        {
+            ClearFilterAndFocusList();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up && Keyboard.Modifiers == ModifierKeys.Control && _viewModel.MoveUpCommand.CanExecute(null))
+        {
+            _viewModel.MoveUpCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Down && Keyboard.Modifiers == ModifierKeys.Control && _viewModel.MoveDownCommand.CanExecute(null))
+        {
+            _viewModel.MoveDownCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     // ---- セルの編集 ----

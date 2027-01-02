@@ -10,13 +10,20 @@ internal sealed class InputDialog : Window
 
     private InputDialog(Window owner, string title, string label, string initial)
     {
-        DialogLayout.Configure(this, owner, title, 420, 170);
-        _input = new TextBox { Text = initial, Margin = new Thickness(0, 4, 0, 12) };
-        var ok = new Button { Content = "OK" };
+        DialogLayout.Configure(this, owner, title, 430, 190);
+        _input = DialogLayout.InputBox(initial, new Thickness(0, 4, 0, 0));
+        var ok = DialogLayout.StyledButton("OK");
+        var buttons = DialogLayout.Buttons(this, ok);
+        buttons.Margin = new Thickness(0, 12, 0, 0);
+
+        var card = DialogLayout.Card(new StackPanel
+        {
+            Children = { DialogLayout.FieldLabel(label), _input },
+        });
         Content = new StackPanel
         {
-            Margin = new Thickness(12),
-            Children = { new TextBlock { Text = label }, _input, DialogLayout.Buttons(this, ok) },
+            Margin = new Thickness(14),
+            Children = { card, buttons },
         };
         Loaded += (_, _) => { _input.Focus(); _input.SelectAll(); };
     }

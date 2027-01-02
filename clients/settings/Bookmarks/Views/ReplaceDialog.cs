@@ -7,7 +7,7 @@ using Waypoint.Bookmarks.Core.Editing;
 
 namespace Waypoint.Settings.Bookmarks.Views;
 
-/// <summary>一括置換の条件を決めるダイアログ。変更内容をプレビューしながら入力できる。</summary>
+/// <summary>一括置換の条件を決めるダイアログ。変更前と変更後を見比べながら入力できる。</summary>
 internal sealed class ReplaceDialog : Window
 {
     private const int PreviewLimit = 200;
@@ -17,32 +17,41 @@ internal sealed class ReplaceDialog : Window
     private readonly IReadOnlyList<BookmarkNode> _targets;
     private readonly string _scopeLabel;
     private readonly DispatcherTimer _debounceTimer;
-    private readonly TextBox _find = new() { Margin = new Thickness(0, 2, 0, 6) };
-    private readonly TextBox _replacement = new() { Margin = new Thickness(0, 2, 0, 6) };
-    private readonly CheckBox _inTitle = new() { Content = "Name", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
-    private readonly CheckBox _inUrl = new() { Content = "URL", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
-    private readonly CheckBox _useRegex = new() { Content = "Regular expression", Margin = new Thickness(0, 0, 12, 0) };
+    private readonly TextBox _find = DialogLayout.InputBox(margin: new Thickness(0, 0, 0, 8));
+    private readonly TextBox _replacement = DialogLayout.InputBox(margin: new Thickness(0, 0, 0, 8));
+    private readonly CheckBox _inTitle = new() { Content = "Name", IsChecked = true, Margin = new Thickness(0, 0, 16, 0) };
+    private readonly CheckBox _inUrl = new() { Content = "URL", IsChecked = true, Margin = new Thickness(0, 0, 16, 0) };
+    private readonly CheckBox _useRegex = new() { Content = "Regular expression", Margin = new Thickness(0, 0, 16, 0) };
     private readonly CheckBox _ignoreCase = new() { Content = "Ignore case", IsChecked = true };
-    private readonly TextBlock _summary = new() { Margin = new Thickness(0, 8, 0, 4), FontWeight = FontWeights.Bold };
-    private readonly ListBox _preview = new();
-    private readonly Button _ok = new() { Content = "Replace" };
+    private readonly TextBlock _summary = new() { Margin = new Thickness(0, 10, 0, 6), FontWeight = FontWeights.SemiBold, Foreground = DialogLayout.TextPrimary };
+    private readonly StackPanel _previewList = new();
+    private readonly Button _ok = DialogLayout.StyledButton("Replace");
 
     private ReplaceDialog(Window owner, IReadOnlyList<BookmarkNode> targets, string scopeLabel)
     {
         _targets = targets;
         _scopeLabel = scopeLabel;
-        DialogLayout.Configure(this, owner, "Replace", 640, 560);
+        DialogLayout.Configure(this, owner, $"Replace ({scopeLabel})", 700, 600);
 
-        var options = new StackPanel { Orientation = Orientation.Horizontal, Children = { _inTitle, _inUrl, _useRegex, _ignoreCase } };
-        var top = new StackPanel
+        var options = new WrapPanel { Margin = new Thickness(0, 2, 0, 0), Children = { _inTitle, _inUrl, _useRegex, _ignoreCase } };
+        var formCard = DialogLayout.Card(new StackPanel
         {
-            Children = { new TextBlock { Text = "Find" }, _find, new TextBlock { Text = "Replace with" }, _replacement, options, _summary },
+            Children = { DialogLayout.FieldLabel("Find"), _find, DialogLayout.FieldLabel("Replace with"), _replacement, options },
+        });
+        var top = new StackPanel { Children = { formCard, _summary } };
+
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _previewList,
         };
+        var previewCard = DialogLayout.Card(scroller, new Thickness(8));
+
         var buttons = DialogLayout.Buttons(this, _ok);
-        buttons.Margin = new Thickness(0, 8, 0, 0);
+        buttons.Margin = new Thickness(0, 12, 0, 0);
         DockPanel.SetDock(buttons, Dock.Bottom);
         DockPanel.SetDock(top, Dock.Top);
-        Content = new DockPanel { Margin = new Thickness(12), Children = { buttons, top, _preview } };
+        Content = new DockPanel { Margin = new Thickness(14), Children = { buttons, top, previewCard } };
 
         _debounceTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = _debounceDelay };
         _debounceTimer.Tick += (_, _) =>
@@ -73,11 +82,11 @@ internal sealed class ReplaceDialog : Window
 
     private void Refresh()
     {
-        _preview.ItemsSource = null;
+        _previewList.Children.Clear();
         _ok.IsEnabled = false;
         if (_find.Text.Length == 0)
         {
-            _summary.Text = "Enter the text to find.";
+            _summary.Text = $"{_scopeLabel}: Enter the text to find.";
             return;
         }
 
@@ -94,10 +103,87 @@ internal sealed class ReplaceDialog : Window
             return;
         }
 
-        _summary.Text = $"{_scopeLabel}: {changes.Count} of {_targets.Count} bookmark(s) will change";
-        _preview.ItemsSource = changes.Take(PreviewLimit).Select(c =>
-            $"{c.Node.Title} → {c.NewTitle}" + (c.NewUrl != c.Node.Url ? $"\n    {c.Node.Url} → {c.NewUrl}" : "")).ToList();
+        _summary.Text = $"{_scopeLabel}: {changes.Count} of {_targets.Count} bookmark(s) will change"
+            + (changes.Count > PreviewLimit ? $" (showing first {PreviewLimit})" : "");
+
+        foreach (var change in changes.Take(PreviewLimit))
+        {
+            _previewList.Children.Add(BuildChangeRow(change));
+        }
         _ok.IsEnabled = changes.Count > 0;
+    }
+
+    private static Border BuildChangeRow(ReplaceChange change)
+    {
+        var panel = new StackPanel();
+        if (change.NewTitle != change.Node.Title)
+        {
+            panel.Children.Add(DiffLine("Name", change.Node.Title, change.NewTitle));
+        }
+        else
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = change.Node.Title,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = DialogLayout.TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+        if (change.NewUrl != change.Node.Url)
+        {
+            panel.Children.Add(DiffLine("URL", change.Node.Url ?? "", change.NewUrl ?? ""));
+        }
+
+        return new Border
+        {
+            Background = DialogLayout.SubtleBackground,
+            BorderBrush = DialogLayout.CardBorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(10, 6, 10, 6),
+            Margin = new Thickness(0, 0, 0, 6),
+            Child = panel,
+        };
+    }
+
+    private static UIElement DiffLine(string label, string before, string after)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var tag = new TextBlock
+        {
+            Text = label,
+            Foreground = DialogLayout.TextMuted,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1, 0, 0),
+        };
+        var values = new StackPanel();
+        values.Children.Add(new TextBlock
+        {
+            Text = before,
+            Foreground = DialogLayout.TextMuted,
+            TextDecorations = TextDecorations.Strikethrough,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+        });
+        values.Children.Add(new TextBlock
+        {
+            Text = after,
+            Foreground = DialogLayout.TextPrimary,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+        });
+        Grid.SetColumn(tag, 0);
+        Grid.SetColumn(values, 1);
+        grid.Children.Add(tag);
+        grid.Children.Add(values);
+        return grid;
     }
 
     /// <returns>置換の指定。キャンセルなら null。</returns>

@@ -101,22 +101,20 @@ internal sealed partial class BookmarkEditorViewModel
 
     private Task RemoveDuplicatesAsync()
     {
-        var extras = DuplicateFinder.FindExtras(_tree);
-        if (extras.Count == 0)
+        var groups = DuplicateFinder.FindGroups(_tree);
+        if (groups.Count == 0)
         {
-            _dialogs.ShowInfo("Remove duplicates", "There are no duplicate bookmarks.");
+            _dialogs.ShowInfo("Review duplicates", "There are no duplicate bookmarks.");
             return Task.CompletedTask;
         }
 
-        var names = string.Join("\n", extras.Take(10).Select(d => $"• {d.Title}"));
-        var more = extras.Count > 10 ? $"\n\u2026 and {extras.Count - 10} more" : "";
         var epoch = _connectionEpoch;
         var snapshot = _displayedSnapshot;
-        if (!_dialogs.Confirm("Remove duplicates", $"Delete {extras.Count} duplicate bookmark(s)? The first bookmark for each URL is kept.\n\n{names}{more}")
-            || !EnsureCurrentState(epoch, snapshot, "Remove duplicates"))
+        if (_dialogs.ReviewDuplicates(groups) is not { Count: > 0 } toRemove
+            || !EnsureCurrentState(epoch, snapshot, "Review duplicates"))
             return Task.CompletedTask;
 
-        return EditAsync($"Remove {extras.Count} duplicates", s => BulkOperations.RemoveAsync(s, extras), backupFirst: true);
+        return EditAsync($"Remove {toRemove.Count} duplicates", s => BulkOperations.RemoveAsync(s, toRemove), backupFirst: true);
     }
 
     private void OpenSelectedUrls()

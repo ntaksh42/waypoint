@@ -3,130 +3,459 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:Waypoint.Settings.Bookmarks.ViewModels"
         Title="Edit Bookmarks - Waypoint" Icon="pack://application:,,,/Assets/waypoint.png"
-        Width="1250" Height="720" MinWidth="900" MinHeight="450">
+        Width="1280" Height="760" MinWidth="920" MinHeight="480"
+        Background="#F5F6F8" FontFamily="Segoe UI" FontSize="13">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="White" />
+            <Setter Property="BorderBrush" Value="#D8DCE3" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="12" />
+        </Style>
+
+        <Style x:Key="ToolbarButton" TargetType="Button">
+            <Setter Property="Background" Value="White" />
+            <Setter Property="Foreground" Value="#202A3A" />
+            <Setter Property="BorderBrush" Value="#CBD2DC" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#EEF2F6" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#9AA5B4" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E2E8F0" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#F5F6F8" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#E2E6EC" />
+                                <Setter Property="Foreground" Value="#9AA5B4" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HeaderButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+            <Setter Property="Background" Value="#2E3B50" />
+            <Setter Property="Foreground" Value="#F1F5F9" />
+            <Setter Property="BorderBrush" Value="#4B5B73" />
+            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3A4A63" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#64748B" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#253042" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#263244" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#364357" />
+                                <Setter Property="Foreground" Value="#7B8798" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DuplicateButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding HasDuplicates}" Value="True">
+                    <Setter Property="Background" Value="#FEF3C7" />
+                    <Setter Property="BorderBrush" Value="#D97706" />
+                    <Setter Property="Foreground" Value="#92400E" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+            <Setter Property="Foreground" Value="#B91C1C" />
+        </Style>
+
+        <Style x:Key="FilterBox" TargetType="TextBox">
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="BorderBrush" Value="#CBD2DC" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+    </Window.Resources>
+
     <Window.InputBindings>
         <KeyBinding Key="Z" Modifiers="Ctrl" Command="{Binding UndoCommand}" />
+        <KeyBinding Key="F5" Command="{Binding RefreshCommand}" />
     </Window.InputBindings>
-    <DockPanel>
-        <StatusBar DockPanel.Dock="Bottom">
-            <TextBlock Text="{Binding StatusText}" />
-        </StatusBar>
 
-        <ToolBarTray DockPanel.Dock="Top">
-            <ToolBar>
-                <TextBlock Text="{Binding ConnectionText}" Margin="4,0,12,0" VerticalAlignment="Center" FontWeight="Bold">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="Firebrick" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                                    <Setter Property="Foreground" Value="SeaGreen" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-                <Button Content="Launch Edge" Command="{Binding LaunchEdgeCommand}"
-                        ToolTip="Start Edge with the Waypoint extension (close Edge first)" />
-                <Button Content="Refresh" Command="{Binding RefreshCommand}" />
-                <Separator />
-                <Button Content="{Binding UndoLabel}" Command="{Binding UndoCommand}" ToolTip="Ctrl+Z" />
-            </ToolBar>
-            <ToolBar>
-                <Button Content="New Folder" Command="{Binding NewFolderCommand}" />
-                <Button Content="Move..." Command="{Binding MoveRowsCommand}" ToolTip="Move the selected bookmarks to another folder" />
-                <Button Content="Replace..." Command="{Binding ReplaceCommand}" ToolTip="Applies to the selection, or to every shown bookmark" />
-                <Button Content="Delete" Command="{Binding DeleteRowsCommand}" ToolTip="Delete" />
-                <Separator />
-                <Button Content="&#x25B2; Up" Command="{Binding MoveUpCommand}" />
-                <Button Content="&#x25BC; Down" Command="{Binding MoveDownCommand}" />
-                <Button Content="Sort Folder" Command="{Binding SortFolderCommand}" ToolTip="Sort the selected folder by name, folders first" />
-                <Button Content="Remove Duplicates" Command="{Binding RemoveDuplicatesCommand}" />
-                <Separator />
-                <Button Content="Backups" Command="{Binding OpenBackupFolderCommand}" />
-            </ToolBar>
-        </ToolBarTray>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="70" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-        <DockPanel DockPanel.Dock="Top" Margin="6,4">
-            <TextBlock Text="Filter:" VerticalAlignment="Center" Margin="0,0,6,0" />
-            <Button DockPanel.Dock="Right" Content="Clear" Padding="8,0" Margin="6,0,0,0" Command="{Binding ClearFilterCommand}" />
-            <CheckBox DockPanel.Dock="Right" Content="Duplicates only" VerticalAlignment="Center" Margin="12,0,0,0"
-                      IsChecked="{Binding DuplicatesOnly}" />
-            <CheckBox DockPanel.Dock="Right" Content="Include subfolders" VerticalAlignment="Center" Margin="12,0,0,0"
-                      IsChecked="{Binding IncludeSubFolders}" />
-            <TextBox x:Name="SearchBox" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                     ToolTip="Words in the name, URL, or folder (space-separated, all must match). Ctrl+F" />
-        </DockPanel>
+        <!-- 設定画面本体 (MainWindow.xaml) と揃えた上部見出し -->
+        <Border Grid.Row="0" Background="#202A3A" Padding="24,0">
+            <Grid>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Edit Bookmarks" Foreground="White" FontSize="20" FontWeight="SemiBold" />
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                        <TextBlock Text="{Binding ConnectionText}" FontSize="12.5" FontWeight="SemiBold">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="#FCA5A5" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                            <Setter Property="Foreground" Value="#86EFAC" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding TotalBookmarkCount, StringFormat=' · {0} bookmarks'}"
+                                   Foreground="#C7D0DD" FontSize="12.5">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsConnected}" Value="False">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+                </StackPanel>
 
-        <Grid>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Content="Launch Edge" Command="{Binding LaunchEdgeCommand}"
+                            ToolTip="Start Edge with the Waypoint extension (close Edge first)"
+                            Margin="0,0,8,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource HeaderButton}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="Refresh" Command="{Binding RefreshCommand}"
+                            Style="{StaticResource HeaderButton}" ToolTip="F5" Margin="0,0,8,0" />
+                    <Button Content="{Binding UndoLabel}" Command="{Binding UndoCommand}"
+                            Style="{StaticResource HeaderButton}" ToolTip="Ctrl+Z" Margin="0,0,8,0" />
+                    <Button Content="Backups" Command="{Binding OpenBackupFolderCommand}"
+                            Style="{StaticResource HeaderButton}" ToolTip="Open bookmark backup folder" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 左右 2 枠の構成 -->
+        <Grid Grid.Row="1" Margin="18,16,18,10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="260" />
-                <ColumnDefinition Width="5" />
-                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="280" MinWidth="210" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" MinWidth="460" />
             </Grid.ColumnDefinitions>
 
-            <TreeView x:Name="FolderTree" Grid.Column="0" AllowDrop="True" ItemsSource="{Binding FolderRoots}"
-                      PreviewMouseLeftButtonDown="FolderTree_PreviewMouseLeftButtonDown"
-                      PreviewMouseLeftButtonUp="FolderTree_PreviewMouseLeftButtonUp"
-                      PreviewMouseMove="FolderTree_PreviewMouseMove"
-                      DragOver="FolderTree_DragOver" Drop="FolderTree_Drop">
-                <TreeView.Resources>
-                    <HierarchicalDataTemplate DataType="{x:Type vm:FolderViewModel}" ItemsSource="{Binding Children}">
-                        <TextBlock Text="{Binding DisplayText}" />
-                    </HierarchicalDataTemplate>
-                </TreeView.Resources>
-                <TreeView.ItemContainerStyle>
-                    <Style TargetType="TreeViewItem">
-                        <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
-                        <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
-                    </Style>
-                </TreeView.ItemContainerStyle>
-                <TreeView.ContextMenu>
-                    <ContextMenu>
-                        <MenuItem Header="New Folder" Command="{Binding PlacementTarget.DataContext.NewFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Rename" Command="{Binding PlacementTarget.DataContext.RenameFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Sort Folder" Command="{Binding PlacementTarget.DataContext.SortFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Delete Folder" Command="{Binding PlacementTarget.DataContext.DeleteFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                    </ContextMenu>
-                </TreeView.ContextMenu>
-            </TreeView>
+            <!-- 左枠: フォルダツリーとフォルダ操作 (常時表示) -->
+            <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top">
+                        <TextBlock Text="Folders" FontSize="15" FontWeight="SemiBold" Foreground="#202A3A" Margin="2,0,0,8" />
+                        <WrapPanel Margin="0,0,0,8">
+                            <Button Content="+ New" Command="{Binding NewFolderCommand}"
+                                    Style="{StaticResource ToolbarButton}" Margin="0,0,6,4" ToolTip="Create folder inside selected folder" />
+                            <Button Content="Rename" Command="{Binding RenameFolderCommand}"
+                                    Style="{StaticResource ToolbarButton}" Margin="0,0,6,4" ToolTip="F2" />
+                            <Button Content="Sort" Command="{Binding SortFolderCommand}"
+                                    Style="{StaticResource ToolbarButton}" Margin="0,0,6,4" ToolTip="Sort selected folder by name, folders first" />
+                            <Button Content="Delete" Command="{Binding DeleteFolderCommand}"
+                                    Style="{StaticResource DangerButton}" Margin="0,0,0,4" ToolTip="Delete selected folder (Del)" />
+                        </WrapPanel>
+                        <Border Height="1" Background="#E5E9F0" Margin="0,0,0,8" />
+                    </StackPanel>
 
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" />
+                    <TreeView x:Name="FolderTree" BorderThickness="0" Background="Transparent" AllowDrop="True"
+                              ItemsSource="{Binding FolderRoots}"
+                              PreviewKeyDown="FolderTree_PreviewKeyDown"
+                              PreviewMouseLeftButtonDown="FolderTree_PreviewMouseLeftButtonDown"
+                              PreviewMouseLeftButtonUp="FolderTree_PreviewMouseLeftButtonUp"
+                              PreviewMouseMove="FolderTree_PreviewMouseMove"
+                              DragOver="FolderTree_DragOver" Drop="FolderTree_Drop">
+                        <TreeView.Resources>
+                            <HierarchicalDataTemplate DataType="{x:Type vm:FolderViewModel}" ItemsSource="{Binding Children}">
+                                <Grid Margin="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="20" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Path Grid.Column="0" Width="14" Height="12" Stretch="Uniform" VerticalAlignment="Center"
+                                          Stroke="#586174" StrokeThickness="1.4" Fill="Transparent">
+                                        <Path.Style>
+                                            <Style TargetType="Path">
+                                                <Setter Property="Data" Value="M1,2 L6,2 L7.5,4 L14,4 L14,12 L1,12 Z" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsAll}" Value="True">
+                                                        <Setter Property="Data" Value="M2,1 L12,1 L12,13 L7,10 L2,13 Z" />
+                                                        <Setter Property="Stroke" Value="#202A3A" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Path.Style>
+                                    </Path>
+                                    <TextBlock Grid.Column="1" Text="{Binding Title}" Margin="2,0,8,0"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding BookmarkCount}"
+                                               Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                </Grid>
+                            </HierarchicalDataTemplate>
+                        </TreeView.Resources>
+                        <TreeView.ItemContainerStyle>
+                            <Style TargetType="TreeViewItem">
+                                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                                <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="2,1" />
+                            </Style>
+                        </TreeView.ItemContainerStyle>
+                        <TreeView.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="New Folder" Command="{Binding PlacementTarget.DataContext.NewFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Rename" InputGestureText="F2" Command="{Binding PlacementTarget.DataContext.RenameFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <MenuItem Header="Sort Folder" Command="{Binding PlacementTarget.DataContext.SortFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                <Separator />
+                                <MenuItem Header="Delete Folder" InputGestureText="Del" Command="{Binding PlacementTarget.DataContext.DeleteFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                            </ContextMenu>
+                        </TreeView.ContextMenu>
+                    </TreeView>
+                </DockPanel>
+            </Border>
 
-            <!-- 選択状態を行の IsSelected に持たせるため、行の仮想化を止めている (全選択で未生成の行が漏れないように) -->
-            <DataGrid x:Name="RowList" Grid.Column="2" ItemsSource="{Binding Rows}" AutoGenerateColumns="False"
-                      SelectionMode="Extended" SelectionUnit="FullRow" CanUserAddRows="False" CanUserDeleteRows="False"
-                      HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
-                      AlternatingRowBackground="#F4F6F8" EnableRowVirtualization="False"
-                      IsReadOnly="{Binding IsReadOnly}"
-                      BeginningEdit="RowList_BeginningEdit"
-                      CellEditEnding="RowList_CellEditEnding"
-                      PreviewKeyDown="RowList_PreviewKeyDown"
-                      PreviewMouseLeftButtonDown="RowList_PreviewMouseLeftButtonDown"
-                      PreviewMouseLeftButtonUp="RowList_PreviewMouseLeftButtonUp"
-                      PreviewMouseMove="RowList_PreviewMouseMove">
-                <DataGrid.RowStyle>
-                    <Style TargetType="DataGridRow">
-                        <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
-                    </Style>
-                </DataGrid.RowStyle>
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="Name" Binding="{Binding Title}" Width="2*" />
-                    <DataGridTextColumn Header="URL" Binding="{Binding Url}" Width="3*" />
-                    <DataGridTextColumn Header="Folder" Binding="{Binding FolderPath, Mode=OneWay}" Width="1.5*" IsReadOnly="True" />
-                    <DataGridTextColumn Header="Dup" Binding="{Binding DuplicateMark, Mode=OneWay}" Width="48" IsReadOnly="True" />
-                </DataGrid.Columns>
-                <DataGrid.ContextMenu>
-                    <ContextMenu>
-                        <MenuItem Header="Open" Command="{Binding PlacementTarget.DataContext.OpenUrlsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Move..." Command="{Binding PlacementTarget.DataContext.MoveRowsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Replace..." Command="{Binding PlacementTarget.DataContext.ReplaceCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Move Up" Command="{Binding PlacementTarget.DataContext.MoveUpCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Move Down" Command="{Binding PlacementTarget.DataContext.MoveDownCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="Delete" Command="{Binding PlacementTarget.DataContext.DeleteRowsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                    </ContextMenu>
-                </DataGrid.ContextMenu>
-            </DataGrid>
+            <GridSplitter Grid.Column="1" Width="12" HorizontalAlignment="Stretch" Background="Transparent" />
+
+            <!-- 右枠: 一覧操作バー (常時表示)・検索・一覧・空状態 -->
+            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                <DockPanel>
+                    <!-- 常時表示の操作バー -->
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Content="{Binding DuplicatesButtonLabel}"
+                                Command="{Binding RemoveDuplicatesCommand}"
+                                Style="{StaticResource DuplicateButtonStyle}"
+                                ToolTip="Review duplicate URLs and choose which copies to keep" />
+                        <WrapPanel>
+                            <Button Content="Open" Command="{Binding OpenUrlsCommand}"
+                                    Style="{StaticResource ToolbarButton}" Margin="0,0,6,0" ToolTip="Open selected bookmarks (Enter)" />
+                            <Button Content="Move..." Command="{Binding MoveRowsCommand}"
+                                    Style="{StaticResource ToolbarButton}" Margin="0,0,6,0" ToolTip="Move selected bookmarks to another folder" />
+                            <Button Content="Replace..." Command="{Binding ReplaceCommand}"
+                                    Style="{StaticResource ToolbarButton}" Margin="0,0,6,0" ToolTip="Replace text in selected bookmarks (or all shown)" />
+                            <Button Content="▲" Command="{Binding MoveUpCommand}"
+                                    Style="{StaticResource ToolbarButton}" Width="32" Padding="0" Margin="0,0,4,0" ToolTip="Move up (Ctrl+Up)" />
+                            <Button Content="▼" Command="{Binding MoveDownCommand}"
+                                    Style="{StaticResource ToolbarButton}" Width="32" Padding="0" Margin="0,0,6,0" ToolTip="Move down (Ctrl+Down)" />
+                            <Button Content="Delete" Command="{Binding DeleteRowsCommand}"
+                                    Style="{StaticResource DangerButton}" ToolTip="Delete selected bookmarks (Del)" />
+                        </WrapPanel>
+                    </DockPanel>
+
+                    <!-- 検索・絞り込みバー -->
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Content="Clear" Margin="8,0,0,0"
+                                Style="{StaticResource ToolbarButton}" Click="ClearFilter_Click" ToolTip="Esc" />
+                        <CheckBox DockPanel.Dock="Right" Content="Duplicates only" VerticalAlignment="Center" Margin="14,0,0,0"
+                                  IsChecked="{Binding DuplicatesOnly}" />
+                        <CheckBox DockPanel.Dock="Right" Content="Include subfolders" VerticalAlignment="Center" Margin="14,0,0,0"
+                                  IsChecked="{Binding IncludeSubFolders}" />
+                        <Grid>
+                            <TextBox x:Name="SearchBox" Style="{StaticResource FilterBox}"
+                                     TextChanged="SearchBox_TextChanged"
+                                     PreviewKeyDown="SearchBox_PreviewKeyDown"
+                                     ToolTip="Space-separated words match name, URL, or folder (Ctrl+F)" />
+                            <TextBlock Text="Filter name, URL, or folder… (Ctrl+F)"
+                                       Foreground="#8B95A5" Margin="10,0,0,0" VerticalAlignment="Center"
+                                       IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </DockPanel>
+
+                    <!-- 一覧と空状態の重ね合わせ -->
+                    <Grid>
+                        <!-- 選択状態を行の IsSelected に持たせるため、行の仮想化を止めている (全選択で未生成の行が漏れないように) -->
+                        <DataGrid x:Name="RowList" ItemsSource="{Binding Rows}" AutoGenerateColumns="False"
+                                  SelectionMode="Extended" SelectionUnit="FullRow" CanUserAddRows="False" CanUserDeleteRows="False"
+                                  HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                                  HorizontalGridLinesBrush="#EAEDF2" RowHeaderWidth="0" MinRowHeight="30"
+                                  Background="White" AlternatingRowBackground="#F8F9FB"
+                                  BorderBrush="#D8DCE3" BorderThickness="1"
+                                  EnableRowVirtualization="False"
+                                  IsReadOnly="{Binding IsReadOnly}"
+                                  BeginningEdit="RowList_BeginningEdit"
+                                  CellEditEnding="RowList_CellEditEnding"
+                                  PreviewKeyDown="RowList_PreviewKeyDown"
+                                  PreviewMouseLeftButtonDown="RowList_PreviewMouseLeftButtonDown"
+                                  PreviewMouseLeftButtonUp="RowList_PreviewMouseLeftButtonUp"
+                                  PreviewMouseMove="RowList_PreviewMouseMove">
+                            <DataGrid.ColumnHeaderStyle>
+                                <Style TargetType="DataGridColumnHeader">
+                                    <Setter Property="Background" Value="#F1F4F8" />
+                                    <Setter Property="Foreground" Value="#334155" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                    <Setter Property="FontSize" Value="12.5" />
+                                    <Setter Property="Padding" Value="10,7" />
+                                    <Setter Property="BorderBrush" Value="#D8DCE3" />
+                                    <Setter Property="BorderThickness" Value="0,0,0,1" />
+                                </Style>
+                            </DataGrid.ColumnHeaderStyle>
+                            <DataGrid.CellStyle>
+                                <Style TargetType="DataGridCell">
+                                    <Setter Property="Padding" Value="8,4" />
+                                    <Setter Property="BorderThickness" Value="0" />
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="DataGridCell">
+                                                <Border Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+                                                    <ContentPresenter VerticalAlignment="Center" />
+                                                </Border>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter Property="Background" Value="#DCE8FA" />
+                                            <Setter Property="Foreground" Value="#1E293B" />
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.CellStyle>
+                            <DataGrid.RowStyle>
+                                <Style TargetType="DataGridRow">
+                                    <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                                    <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Background" Value="#EFF4FA" />
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.RowStyle>
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Name" Binding="{Binding Title}" Width="2*" />
+                                <DataGridTextColumn Header="URL" Binding="{Binding Url}" Width="3*">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="#475569" />
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                            <Setter Property="ToolTip" Value="{Binding Url}" />
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Header="Folder" Binding="{Binding FolderPath, Mode=OneWay}" Width="1.5*" IsReadOnly="True">
+                                    <DataGridTextColumn.ElementStyle>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="#586174" />
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                            <Setter Property="ToolTip" Value="{Binding FolderPath}" />
+                                        </Style>
+                                    </DataGridTextColumn.ElementStyle>
+                                </DataGridTextColumn>
+                                <DataGridTemplateColumn Header="Dup" Width="58" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#FEF3C7" BorderBrush="#F59E0B" BorderThickness="1"
+                                                    CornerRadius="3" Padding="6,1" HorizontalAlignment="Center"
+                                                    Visibility="{Binding IsDuplicate, Converter={StaticResource BoolToVisibility}}">
+                                                <TextBlock Text="Dup" FontSize="11" FontWeight="SemiBold" Foreground="#92400E" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                            <DataGrid.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Open" InputGestureText="Enter" Command="{Binding PlacementTarget.DataContext.OpenUrlsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <MenuItem Header="Move..." Command="{Binding PlacementTarget.DataContext.MoveRowsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <MenuItem Header="Replace..." Command="{Binding PlacementTarget.DataContext.ReplaceCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <Separator />
+                                    <MenuItem Header="Move Up" InputGestureText="Ctrl+Up" Command="{Binding PlacementTarget.DataContext.MoveUpCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <MenuItem Header="Move Down" InputGestureText="Ctrl+Down" Command="{Binding PlacementTarget.DataContext.MoveDownCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    <Separator />
+                                    <MenuItem Header="Delete" InputGestureText="Del" Command="{Binding PlacementTarget.DataContext.DeleteRowsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
+                        </DataGrid>
+
+                        <!-- 未接続・読み込み中・0 件時の案内 -->
+                        <Border Background="#F8F9FB" BorderBrush="#D8DCE3" BorderThickness="1" CornerRadius="3"
+                                Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420" Margin="24">
+                                <TextBlock Text="{Binding EmptyStateTitle}" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="#202A3A" HorizontalAlignment="Center" TextAlignment="Center" />
+                                <TextBlock Text="{Binding EmptyStateDetail}" FontSize="13" Foreground="#586174"
+                                           HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,16" />
+                                <Button Content="Launch Edge" Command="{Binding LaunchEdgeCommand}"
+                                        HorizontalAlignment="Center" Padding="18,6"
+                                        Style="{StaticResource ToolbarButton}"
+                                        Visibility="{Binding ShowLaunchEdgeInEmptyState, Converter={StaticResource BoolToVisibility}}" />
+                                <Button Content="Clear Filter" Click="ClearFilter_Click"
+                                        HorizontalAlignment="Center" Padding="18,6"
+                                        Style="{StaticResource ToolbarButton}"
+                                        Visibility="{Binding ShowClearFilterInEmptyState, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </DockPanel>
+            </Border>
         </Grid>
-    </DockPanel>
+
+        <!-- 下部ステータスバー -->
+        <Border Grid.Row="2" Padding="20,0,20,12">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Foreground="#64748B" FontSize="12"
+                           Text="Enter: Open  ·  F2: Rename  ·  Del: Delete  ·  Ctrl+↑/↓: Reorder  ·  Esc: Clear" />
+                <TextBlock Text="{Binding StatusText}" Foreground="#475569" FontSize="12" />
+            </DockPanel>
+        </Border>
+    </Grid>
 </Window>

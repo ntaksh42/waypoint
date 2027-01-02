@@ -27,7 +27,9 @@ internal sealed class FolderViewModel : ViewModelBase
     public ObservableCollection<FolderViewModel> Children { get; } = new();
 
     public string? Id => Node?.Id;
-    public string DisplayText => $"{(Node is null ? "📚" : "📁")} {Title} ({BookmarkCount})";
+    public bool IsAll => Node is null;
+    public bool IsRoot => Node?.IsRoot ?? false;
+    public string DisplayText => $"{Title} ({BookmarkCount})";
 
     public bool IsExpanded
     {

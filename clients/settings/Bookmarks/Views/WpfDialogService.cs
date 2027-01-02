@@ -32,6 +32,9 @@ internal sealed class WpfDialogService : IDialogService
     public ReplaceSpec? AskReplace(IReadOnlyList<BookmarkNode> targets, string scopeLabel) =>
         ReplaceDialog.Show(Owner, targets, scopeLabel);
 
+    public IReadOnlyList<BookmarkNode>? ReviewDuplicates(IReadOnlyList<DuplicateGroup> groups) =>
+        DuplicateReviewDialog.Show(Owner, groups);
+
     public void OpenUrl(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 
     public void OpenFolder(string path)
