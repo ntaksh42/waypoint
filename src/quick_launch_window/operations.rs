@@ -94,8 +94,10 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
             items.extend([
                 (Operation::OpenInTerminal, "Open in PowerShell", ""),
                 (Operation::OpenInEditor, "Open in editor", ""),
-                FAVORITE,
             ]);
+            if !is_shell_target(&entry.path) {
+                items.push(FAVORITE);
+            }
         }
         Action::LaunchApp | Action::OpenWithDefaultHandler => {
             if is_elevatable_entry(entry) {
@@ -109,7 +111,9 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
             if revealable {
                 items.push(REVEAL);
             }
-            items.push(FAVORITE);
+            if !is_shell_target(&entry.path) {
+                items.push(FAVORITE);
+            }
         }
         Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => {
             items.push((Operation::CloseWindow, "Close window", "Ctrl+W"));

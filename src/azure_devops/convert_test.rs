@@ -415,4 +415,62 @@ mod tests {
         assert_eq!(parse_rfc3339_unix("not-a-date"), None);
         assert_eq!(parse_rfc3339_unix("2024/01/15T10:30:00Z"), None);
     }
+
+    #[test]
+    fn pull_request_row_extracts_source_branch_and_formats_branch_direction_in_detail() {
+        let project = pr_project();
+        let row = pull_request_row(
+            &project,
+            &json!({
+                "pullRequestId": 77,
+                "title": "Keep branch",
+                "status": "active",
+                "sourceRefName": "refs/heads/feature/login",
+                "targetRefName": "refs/heads/main",
+                "createdBy": { "displayName": "Alice" }
+            }),
+            None,
+        )
+        .expect("row");
+        assert_eq!(row.source_branch.as_deref(), Some("feature/login"));
+        assert!(
+            row.detail.contains("feature/login → main"),
+            "unexpected detail: {}",
+            row.detail
+        );
+        assert!(row.detail.ends_with(" — by Alice"));
+        let candidate = pull_request_cached_row_to_candidate(&project, &row);
+        assert_eq!(candidate.branch.as_deref(), Some("feature/login"));
+    }
+
+    #[test]
+    fn pull_request_row_handles_missing_target_or_both_refs() {
+        let project = pr_project();
+        let source_only = pull_request_row(
+            &project,
+            &json!({
+                "pullRequestId": 78,
+                "title": "Source only",
+                "status": "active",
+                "sourceRefName": "refs/heads/topic"
+            }),
+            None,
+        )
+        .expect("row");
+        assert_eq!(source_only.source_branch.as_deref(), Some("topic"));
+        assert!(source_only.detail.ends_with(" — topic"));
+
+        let no_refs = pull_request_row(
+            &project,
+            &json!({
+                "pullRequestId": 79,
+                "title": "No refs",
+                "status": "active"
+            }),
+            None,
+        )
+        .expect("row");
+        assert_eq!(no_refs.source_branch, None);
+        assert!(!no_refs.detail.contains('→'));
+    }
 }

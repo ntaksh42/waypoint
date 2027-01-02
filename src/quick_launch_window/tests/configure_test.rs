@@ -204,3 +204,41 @@ fn refreshing_browser_tabs_keeps_the_selected_tab_after_its_title_changes() {
     assert_eq!(after.action, selected.action);
     assert_eq!(after.name, "B updated");
 }
+
+#[test]
+fn update_results_clears_copy_feedback_and_updates_badge_across_all_modes() {
+    let cases = [
+        (w!("f foo"), Some("FILES")),
+        (w!("al "), Some("ALIASES")),
+        (w!("k foo"), Some("KILL")),
+        (w!("vs foo"), Some("WORKSPACES")),
+        (w!("cs foo"), Some("SESSIONS")),
+        (w!("az wit foo"), Some("AZURE DEVOPS")),
+        (w!("az optimize"), Some("AZURE DEVOPS")),
+        (w!("foo"), None),
+    ];
+    let list = hidden_control(w!("LISTBOX"), w!(""));
+    let mut outcomes = Vec::new();
+    for (query, expected_badge) in cases {
+        let edit = hidden_control(w!("EDIT"), query);
+        STATE.with(|state| {
+            *state.borrow_mut() = State {
+                window: Some(edit),
+                edit: Some(edit),
+                list: Some(list),
+                copy_feedback: true,
+                process_snapshot: Some(crate::quick_launch::Snapshot::new(Vec::new())),
+                ..State::default()
+            };
+        });
+        STATE.with(search::update_results);
+        outcomes.push(STATE.with(|state| {
+            let state = state.borrow();
+            (!state.copy_feedback, state.badge == expected_badge)
+        }));
+        unsafe { DestroyWindow(edit).unwrap() };
+    }
+    STATE.with(|state| *state.borrow_mut() = State::default());
+    unsafe { DestroyWindow(list).unwrap() };
+    assert_eq!(outcomes, [(true, true); 8]);
+}

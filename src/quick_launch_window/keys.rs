@@ -180,7 +180,7 @@ pub fn handle_message(message: &windows::Win32::UI::WindowsAndMessaging::MSG) ->
             let query = edit.map(input::read_text).unwrap_or_default();
             match STATE.with(|state| start_azure_live_search_for_query(state, &query)) {
                 AzureLiveSearchStart::NotApplicable => queue_selected(),
-                AzureLiveSearchStart::Started | AzureLiveSearchStart::Suppressed => {}
+                AzureLiveSearchStart::Started | AzureLiveSearchStart::Suppressed(_) => {}
             }
         }
         0x0d => queue_selected(),

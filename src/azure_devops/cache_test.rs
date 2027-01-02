@@ -60,6 +60,7 @@ fn replace_project_cache_replaces_case_insensitively_and_allows_duplicates() {
         is_mine: false,
         is_author: false,
         is_reviewer: false,
+        source_branch: None,
         is_draft: false,
         needs_my_review: false,
         waiting_for_others: false,
@@ -121,6 +122,61 @@ fn init_schema_propagates_non_duplicate_alter_errors() {
         Some("duplicate column name: is_mine".into()),
     )));
     assert!(add_column_if_missing(&conn, "ALTER TABLE missing ADD COLUMN x INT").is_err());
+}
+
+#[test]
+fn init_schema_migrates_legacy_candidates_and_round_trips_author_and_reviewer() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    // 旧スキーマ (is_author / is_reviewer 無し) を再現して移行を確認する
+    conn.execute_batch(
+        "CREATE TABLE candidates (
+            organization TEXT NOT NULL,
+            project TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            name TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            url TEXT NOT NULL,
+            is_mine INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (organization, project, kind, item_id)
+        );",
+    )
+    .unwrap();
+    init_schema(&conn).unwrap();
+    // 再実行しても duplicate column name で落ちないこと
+    init_schema(&conn).unwrap();
+
+    let project: AzureDevOpsProject =
+        serde_json::from_str(r#"{"organization":"org","project":"proj"}"#).unwrap();
+    let row = CachedRow {
+        organization: "org".into(),
+        project: "proj".into(),
+        kind: "pr".into(),
+        item_id: "42".into(),
+        status: "completed".into(),
+        name: "PR 42: Ship fix".into(),
+        detail: String::new(),
+        url: "https://dev.azure.com/org/proj/_git/app/pullrequest/42".into(),
+        is_mine: true,
+        is_author: true,
+        is_reviewer: false,
+        source_branch: Some("feature/fix".into()),
+        is_draft: false,
+        needs_my_review: false,
+        waiting_for_others: false,
+        ready_to_complete: false,
+        is_stale: false,
+    };
+    replace_project_cache_conn(&mut conn, &project, &[row]).unwrap();
+    let flags: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT is_mine, is_author, is_reviewer FROM candidates WHERE item_id = '42'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(flags, (1, 1, 0));
 }
 
 #[test]

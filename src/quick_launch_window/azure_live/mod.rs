@@ -1,12 +1,6 @@
 //! Azure DevOps の Live 検索 (`az `、FR-9.18)。
 //!
-//! `search.rs` から分離し、さらに種別ごとの実装を子モジュールへ分けた。
-//! ここには 3 種別が共有する gate・集約バッファ・結果反映と、
-//! `Ctrl+Enter` の振り分けだけを置く。
-//!
-//! 元は `search.rs` から分離した。キャッシュ検索と違い API を非同期に叩き、
-//! 応答を `WM_COPYDATA` 相当のメッセージで受けて一覧へ流し込むまでが
-//! 一続きの関心事なので、検索窓そのものの処理とは別ファイルにする。
+//! 3 種別が共有する gate・集約バッファ・結果反映と `Ctrl+Enter` の振り分けを置く。
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -41,6 +35,30 @@ pub(super) use work_item::{accepts_azure_work_item_reply, filtered_live_message}
 
 const LIVE_SEARCH_COOLDOWN: Duration = Duration::from_secs(2);
 
+/// `Ctrl+Enter` による Azure Live 検索が抑止された理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuppressReason {
+    AlreadyRunning,
+    Cooldown,
+}
+
+impl SuppressReason {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::AlreadyRunning => "Searching… (already running)",
+            Self::Cooldown => "Just updated — wait a moment to search again",
+        }
+    }
+}
+
+/// `LiveSearchGate::try_start_with_reason` の判定結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartDecision {
+    Allow,
+    AlreadyRunning,
+    Cooldown,
+}
+
 /// `Ctrl+Enter` による Azure Live 検索の開始結果。
 ///
 /// Azure コマンドではあるが、既存検索の実行中・クールダウン中などで開始を
@@ -48,7 +66,7 @@ const LIVE_SEARCH_COOLDOWN: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AzureLiveSearchStart {
     Started,
-    Suppressed,
+    Suppressed(Option<SuppressReason>),
     NotApplicable,
 }
 
@@ -84,25 +102,37 @@ pub(super) struct LiveSearchGate {
 }
 
 impl LiveSearchGate {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn try_start(&mut self, kind: LiveSearchKind, key: &str, now: Instant) -> bool {
+        self.try_start_with_reason(kind, key, now) == StartDecision::Allow
+    }
+
+    pub(super) fn try_start_with_reason(
+        &mut self,
+        kind: LiveSearchKind,
+        key: &str,
+        now: Instant,
+    ) -> StartDecision {
         let key = key
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .to_ascii_lowercase();
         let slot = &mut self.slots[kind.slot()];
-        if slot.active_key.is_some()
-            || slot
-                .last_finished
-                .as_ref()
-                .is_some_and(|(previous, finished)| {
-                    previous == &key && now.duration_since(*finished) < LIVE_SEARCH_COOLDOWN
-                })
+        if slot.active_key.is_some() {
+            return StartDecision::AlreadyRunning;
+        }
+        if slot
+            .last_finished
+            .as_ref()
+            .is_some_and(|(previous, finished)| {
+                previous == &key && now.duration_since(*finished) < LIVE_SEARCH_COOLDOWN
+            })
         {
-            return false;
+            return StartDecision::Cooldown;
         }
         slot.active_key = Some(key);
-        true
+        StartDecision::Allow
     }
 
     pub(super) fn finish(&mut self, kind: LiveSearchKind, now: Instant) {
@@ -154,25 +184,62 @@ impl CombinedLiveSearch {
             });
         }
         self.pending = self.pending.saturating_sub(1);
-        let merged: Vec<Entry> = self
-            .pull_requests
-            .iter()
-            .chain(self.work_items.iter())
-            .chain(self.pipelines.iter())
-            .take(MAX_LIST_RESULTS)
-            .cloned()
-            .collect();
+        let (merged, overflow) = merge_fairly(
+            &self.pull_requests,
+            &self.work_items,
+            &self.pipelines,
+            MAX_LIST_RESULTS,
+        );
+        let mut message_parts = self.messages.clone();
+        if overflow > 0 {
+            message_parts.push(format!(
+                "+{overflow} more — refine the query or use az pr / az wit / az pipeline"
+            ));
+        }
         let message = if !merged.is_empty() {
-            (!self.messages.is_empty()).then(|| self.messages.join(" / "))
+            (!message_parts.is_empty()).then(|| message_parts.join(" / "))
         } else if self.pending > 0 {
             Some("Searching Azure DevOps…".to_string())
-        } else if self.messages.is_empty() {
+        } else if message_parts.is_empty() {
             Some("No Azure DevOps results.".to_string())
         } else {
-            Some(self.messages.join(" / "))
+            Some(message_parts.join(" / "))
         };
         (merged, message)
     }
+}
+
+/// 3 種別の結果から公平に枠を配分する (PR → Work Item → Pipeline の順)。
+/// まず各種別に `limit / 3` 枠ずつ割り当て、余り枠は未配分が残っている種別へ
+/// 順送りして、空や少数の種別で枠を無駄にしない。
+fn merge_fairly(
+    pull_requests: &[Entry],
+    work_items: &[Entry],
+    pipelines: &[Entry],
+    limit: usize,
+) -> (Vec<Entry>, usize) {
+    let kinds = [pull_requests, work_items, pipelines];
+    let total_available: usize = kinds.iter().map(|items| items.len()).sum();
+    let quota = limit / kinds.len();
+    let mut counts = kinds.map(|items| items.len().min(quota));
+    let mut remaining = limit.saturating_sub(counts.iter().sum::<usize>());
+    for (count, items) in counts.iter_mut().zip(kinds.iter()) {
+        if remaining == 0 {
+            break;
+        }
+        let extra = items.len().saturating_sub(*count).min(remaining);
+        *count += extra;
+        remaining -= extra;
+    }
+    let merged: Vec<Entry> = pull_requests
+        .iter()
+        .take(counts[0])
+        .chain(work_items.iter().take(counts[1]))
+        .chain(pipelines.iter().take(counts[2]))
+        .cloned()
+        .collect();
+    let overflow = total_available.saturating_sub(merged.len());
+    (merged, overflow)
 }
 
 /// `az optimize` に入った。検索対象を持たないコマンドなので、確定候補を
@@ -249,6 +316,59 @@ pub(super) fn set_azure_empty_message(message: &str) {
     }
 }
 
+pub(super) fn show_suppression_message(state: &RefCell<State>, reason: SuppressReason) {
+    use windows::Win32::{
+        Foundation::WPARAM,
+        UI::WindowsAndMessaging::{LB_SETCURSEL, SendMessageW},
+    };
+    let message = reason.message();
+    let (list, labels, rows, prev_item) = {
+        let mut state = state.borrow_mut();
+        // 既存の empty_message・結果・集約状態・実行中フラグは残し、案内行だけ先頭に添える
+        let prev_item =
+            super::input::current_selection(state.list).and_then(|row| match state.rows.get(row) {
+                Some(RowKind::Item(i)) => Some(*i),
+                _ => None,
+            });
+        let base = state.empty_message.as_deref().and_then(|s| {
+            let s = s
+                .strip_prefix(SuppressReason::AlreadyRunning.message())
+                .or_else(|| s.strip_prefix(SuppressReason::Cooldown.message()))
+                .map_or(s, |r| r.strip_prefix("  |  ").unwrap_or(r));
+            (!s.is_empty()).then_some(s)
+        });
+        let display = match (base, state.results.is_empty()) {
+            (Some(existing), false) => format!("{message}  |  {existing}"),
+            _ => message.to_string(),
+        };
+        state.empty_message = Some(display.clone());
+        let (labels, rows) = build_rows(&state.results, &[]);
+        let (labels, rows) = super::list::with_message(labels, rows, Some(&display));
+        state.rows = rows.clone();
+        (state.list, labels, rows, prev_item)
+    };
+    if let Some(list) = list {
+        populate_list(list, &labels, &rows);
+        if let Some(item_idx) = prev_item
+            && let Some(row) = rows
+                .iter()
+                .position(|r| matches!(r, RowKind::Item(i) if *i == item_idx))
+        {
+            unsafe {
+                let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(row)), None);
+            }
+        }
+    }
+}
+
+pub(super) fn suppress_reason(decision: StartDecision) -> Option<SuppressReason> {
+    match decision {
+        StartDecision::Allow => None,
+        StartDecision::AlreadyRunning => Some(SuppressReason::AlreadyRunning),
+        StartDecision::Cooldown => Some(SuppressReason::Cooldown),
+    }
+}
+
 /// `Ctrl+Enter` を現在の `az` サブコマンドに対応する Live 検索へ振り分ける。
 pub(super) fn start_azure_live_search_for_query(
     state: &RefCell<State>,
@@ -257,24 +377,19 @@ pub(super) fn start_azure_live_search_for_query(
     let Some(request) = crate::quick_launch::azure_live_request(query) else {
         return AzureLiveSearchStart::NotApplicable;
     };
-    let started = match request {
+    match request {
         crate::quick_launch::AzureLiveRequest::AllKinds { query } => {
-            start_azure_combined_live_search(state, &query)
+            try_start_azure_combined_live_search(state, &query)
         }
         crate::quick_launch::AzureLiveRequest::WorkItems { filter, query } => {
-            start_azure_work_item_live_search(state, filter, &query)
+            work_item::try_start_azure_work_item_live_search(state, filter, &query)
         }
         crate::quick_launch::AzureLiveRequest::PullRequests { filter, query } => {
-            start_azure_pull_request_live_search(state, filter, &query)
+            pull_request::try_start_azure_pull_request_live_search(state, filter, &query)
         }
         crate::quick_launch::AzureLiveRequest::Pipelines { filter, query } => {
-            start_azure_pipeline_live_search(state, filter, &query)
+            pipeline::try_start_azure_pipeline_live_search(state, filter, &query)
         }
-    };
-    if started {
-        AzureLiveSearchStart::Started
-    } else {
-        AzureLiveSearchStart::Suppressed
     }
 }
 
@@ -284,45 +399,82 @@ pub(super) fn start_azure_live_search_for_query(
 ///
 /// 集約バッファを先に置いてから各 start を呼ぶ。start 側はこのバッファの
 /// 有無で「他種別を潰さない」「進捗文言を共通化する」を切り替える。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn start_azure_combined_live_search(state: &RefCell<State>, query: &str) -> bool {
-    let enabled = {
+    matches!(
+        try_start_azure_combined_live_search(state, query),
+        AzureLiveSearchStart::Started
+    )
+}
+
+pub(super) fn try_start_azure_combined_live_search(
+    state: &RefCell<State>,
+    query: &str,
+) -> AzureLiveSearchStart {
+    let (enabled, has_target, already_combined) = {
         let state = state.borrow();
-        if state.azure_live_combined.is_some() || state.window.is_none() || state.list.is_none() {
-            return false;
-        }
-        state.azure_devops.enabled
+        (
+            state.azure_devops.enabled,
+            state.window.is_some() && state.list.is_some(),
+            state.azure_live_combined.is_some(),
+        )
     };
+    if !has_target {
+        return AzureLiveSearchStart::Suppressed(None);
+    }
+    if already_combined {
+        show_suppression_message(state, SuppressReason::AlreadyRunning);
+        return AzureLiveSearchStart::Suppressed(Some(SuppressReason::AlreadyRunning));
+    }
     if !enabled {
         set_azure_empty_message("Azure DevOps search is disabled in Settings.");
-        return false;
+        return AzureLiveSearchStart::Suppressed(None);
     }
 
     // gate が全種を拒否する場合は、それまでの候補と検索状態を残す。
     state.borrow_mut().azure_live_combined = Some(CombinedLiveSearch::new(3));
-    let pull_requests = start_azure_pull_request_live_search(state, Default::default(), query);
-    let work_items = start_azure_work_item_live_search(state, Default::default(), query);
-    let pipelines =
-        start_azure_pipeline_live_search(state, crate::quick_launch::PipelineFilter::All, query);
-    let launched = usize::from(pull_requests) + usize::from(work_items) + usize::from(pipelines);
-
-    let mut state = state.borrow_mut();
-    if launched == 0 {
-        state.azure_live_combined = None;
-        return false;
+    let pr_start =
+        pull_request::try_start_azure_pull_request_live_search(state, Default::default(), query);
+    let wi_start =
+        work_item::try_start_azure_work_item_live_search(state, Default::default(), query);
+    let pipe_start = pipeline::try_start_azure_pipeline_live_search(
+        state,
+        crate::quick_launch::PipelineFilter::All,
+        query,
+    );
+    let pr = matches!(pr_start, AzureLiveSearchStart::Started);
+    let wi = matches!(wi_start, AzureLiveSearchStart::Started);
+    let pipe = matches!(pipe_start, AzureLiveSearchStart::Started);
+    if !(pr || wi || pipe) {
+        state.borrow_mut().azure_live_combined = None;
+        let running = [pr_start, wi_start, pipe_start].iter().any(|s| {
+            matches!(
+                s,
+                AzureLiveSearchStart::Suppressed(Some(SuppressReason::AlreadyRunning))
+            )
+        });
+        let reason = if running {
+            SuppressReason::AlreadyRunning
+        } else {
+            SuppressReason::Cooldown
+        };
+        show_suppression_message(state, reason);
+        return AzureLiveSearchStart::Suppressed(Some(reason));
     }
+    let mut state = state.borrow_mut();
     // 開始できた種別の応答だけを、この横断検索に含める。
-    state.azure_pull_requests_live_active = pull_requests;
-    state.azure_work_items_active = work_items;
-    state.azure_pipelines_live_active = pipelines;
+    state.azure_pull_requests_live_active = pr;
+    state.azure_work_items_active = wi;
+    state.azure_pipelines_live_active = pipe;
     state.azure_live_shown = false;
     state.results.clear();
     state.highlight_term.clear();
     // 投げられなかった種別の分だけ待ち数を減らす (減らさないと
     // 「Searching…」のまま最後の応答で確定しない)
     if let Some(combined) = state.azure_live_combined.as_mut() {
-        combined.pending = launched;
+        combined.pending = usize::from(pr) + usize::from(wi) + usize::from(pipe);
     }
-    true
+    AzureLiveSearchStart::Started
 }
 
 /// 入力が変わった、または別種別の Live 検索を始めるときに、先行応答を
@@ -344,69 +496,4 @@ pub(super) fn invalidate_azure_live_searches(state: &mut State) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::quick_launch::{Action, PipelineFilter, PullRequestFilter, WorkItemFilter};
-    use windows::Win32::Foundation::HWND;
-
-    #[test]
-    fn repeating_combined_live_search_keeps_existing_results_and_pending_replies() {
-        let query = "report";
-        let now = Instant::now();
-        let mut kept = Vec::new();
-        for completed in [false, true] {
-            let existing = Entry {
-                name: "Existing result".into(),
-                breadcrumb: String::new(),
-                path: "https://example.com/".into(),
-                action: Action::OpenUrl("https://example.com/".into()),
-                branch: None,
-                azure: None,
-            };
-            let mut state = State {
-                window: Some(HWND::default()),
-                list: Some(HWND::default()),
-                azure_live_combined: (!completed).then(|| CombinedLiveSearch::new(2)),
-                azure_work_items_active: !completed,
-                azure_pipelines_live_active: !completed,
-                azure_live_shown: true,
-                results: vec![existing.clone()],
-                ..State::default()
-            };
-            state.azure_devops.enabled = true;
-            let filters = [
-                (
-                    LiveSearchKind::PullRequests,
-                    format!("pr:{:?}:{query}", PullRequestFilter::default().for_live()),
-                ),
-                (
-                    LiveSearchKind::WorkItems,
-                    format!("wit:{:?}:{query}", WorkItemFilter::default()),
-                ),
-                (
-                    LiveSearchKind::Pipelines,
-                    format!("pipeline:{:?}:{query}", PipelineFilter::All),
-                ),
-            ];
-            for (kind, key) in filters {
-                assert!(state.azure_live_search_gate.try_start(kind, &key, now));
-                if completed {
-                    state.azure_live_search_gate.finish(kind, now);
-                }
-            }
-            let state = RefCell::new(state);
-
-            assert!(!start_azure_combined_live_search(&state, query));
-
-            let state = state.borrow();
-            kept.push(
-                state.results == [existing]
-                    && state.azure_live_shown
-                    && state.azure_live_combined.is_some() != completed
-                    && state.azure_work_items_active != completed
-                    && state.azure_pipelines_live_active != completed,
-            );
-        }
-        assert_eq!(kept, [true, true]);
-    }
-}
+mod tests;

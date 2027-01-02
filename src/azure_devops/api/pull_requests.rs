@@ -108,7 +108,7 @@ fn shared_pull_request_row(
 
 /// `refs/heads/main` のような完全参照名から先頭の `refs/heads/` を落とす。
 /// DevDeck 側が書く行と同じ短縮形にして、どちらが書いても表示が揃うようにする。
-fn short_ref(ref_name: &str) -> String {
+pub(crate) fn short_ref(ref_name: &str) -> String {
     ref_name
         .strip_prefix("refs/heads/")
         .unwrap_or(ref_name)

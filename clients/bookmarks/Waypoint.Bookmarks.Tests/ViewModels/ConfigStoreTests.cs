@@ -113,4 +113,28 @@ public class ConfigStoreTests
             root.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void Load_throws_when_missing_config_reseed_cannot_update_shared_settings()
+    {
+        var root = Directory.CreateTempSubdirectory("waypoint-settings-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "config.json");
+            var shared = Path.Combine(root.FullName, "shared.json");
+            File.WriteAllText(shared, "{}");
+            var store = new ConfigStore(path);
+
+            using (File.Open(shared, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert.Throws<IOException>(() => store.Load());
+            }
+
+            Assert.True(File.Exists(path));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
 }

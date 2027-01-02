@@ -7,8 +7,9 @@ namespace Waypoint.Settings;
 /// <summary>型ごとに必要な項目だけを出す、設定項目の小さな編集ダイアログ。</summary>
 public sealed class ItemEditorWindow : Window
 {
-    private static readonly string[] KnownFolders =
-        ["Desktop", "Documents", "Pictures", "Downloads", "Music", "Videos", "Profile", "Public", "Recent", "StartMenu"];
+    // Rust 側 known_folder::NAMES と同じ一覧・順序にする。
+    internal static readonly string[] KnownFolders =
+        ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Profile", "Favorites", "Public", "RoamingAppData", "LocalAppData", "ProgramData", "ProgramFiles", "Windows"];
 
     private readonly string _kind;
     private readonly JsonObject? _source;
@@ -129,20 +130,32 @@ public sealed class ItemEditorWindow : Window
         }
     }
 
+    internal static JsonObject BuildSeparatorItem(JsonObject? source, string rawName)
+    {
+        var item = source?.DeepClone().AsObject() ?? new JsonObject();
+        item["type"] = "separator";
+        // 空欄または空白だけにしたときは既存の見出し名を消す。
+        if (string.IsNullOrWhiteSpace(rawName)) item.Remove("name");
+        else item["name"] = rawName.Trim();
+        return item;
+    }
+
     private void Accept()
     {
         var nameRequired = _kind != "Separator";
         if (nameRequired && string.IsNullOrWhiteSpace(_name.Text)) { Error("Name is required."); return; }
         if ((_kind is "Folder" or "File") && string.IsNullOrWhiteSpace(_path.Text)) { Error("Path is required."); return; }
         if (_kind == "Shell location" && string.IsNullOrWhiteSpace(_target.Text)) { Error("Target is required."); return; }
+        if (_kind == "Separator")
+        {
+            Result = BuildSeparatorItem(_source, _name.Text);
+            DialogResult = true;
+            return;
+        }
         var type = _kind switch { "Special folder" => "specialFolder", "Shell location" => "shell", _ => _kind.ToLowerInvariant() };
         var item = _source?.DeepClone().AsObject() ?? new JsonObject();
         item["type"] = type;
-        if (_kind == "Separator")
-        {
-            if (!string.IsNullOrWhiteSpace(_name.Text)) item["name"] = _name.Text.Trim();
-        }
-        else item["name"] = _name.Text.Trim();
+        item["name"] = _name.Text.Trim();
         switch (_kind)
         {
             case "Folder":

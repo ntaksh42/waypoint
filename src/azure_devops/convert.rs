@@ -168,28 +168,41 @@ pub(crate) fn pull_request_row(
                 encode_segment(repository)
             )
         });
+    let source_branch = item["sourceRefName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(super::api::short_ref);
+    let target_branch = item["targetRefName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(super::api::short_ref);
+    let mut detail = format!(
+        "Azure DevOps — {}/{} — {}",
+        project.organization, project.project, status
+    );
+    match (&source_branch, &target_branch) {
+        (Some(source), Some(target)) => detail.push_str(&format!(" — {source} → {target}")),
+        (Some(source), None) => detail.push_str(&format!(" — {source}")),
+        _ => {}
+    }
+    if !author.is_empty() {
+        detail.push_str(&format!(" — by {author}"));
+    }
     Some(CachedRow {
         organization: project.organization.trim().to_string(),
         project: project.project.trim().to_string(),
         kind: "pr".to_string(),
         item_id: id.to_string(),
-        status: status.clone(),
+        status,
         name: format!("PR {id}: {title}"),
-        detail: if author.is_empty() {
-            format!(
-                "Azure DevOps — {}/{} — {}",
-                project.organization, project.project, status
-            )
-        } else {
-            format!(
-                "Azure DevOps — {}/{} — {} — by {author}",
-                project.organization, project.project, status
-            )
-        },
+        detail,
         url,
         is_mine,
         is_author,
         is_reviewer,
+        source_branch,
         is_draft,
         needs_my_review,
         waiting_for_others,
@@ -275,6 +288,7 @@ pub(crate) fn pipeline_row(
         is_mine: false,
         is_author: false,
         is_reviewer: false,
+        source_branch: None,
         is_draft: false,
         needs_my_review: false,
         waiting_for_others: false,
@@ -322,7 +336,7 @@ pub(crate) fn pull_request_cached_row_to_candidate(
         status: row.status.clone(),
         name: row.name.clone(),
         detail: row.detail.clone(),
-        branch: None,
+        branch: row.source_branch.clone(),
         url: row.url.clone(),
         organization: row.organization.clone(),
         project: row.project.clone(),
@@ -351,7 +365,7 @@ pub(crate) fn pipeline_cached_row_to_candidate(
         status: row.status.clone(),
         name: row.name.clone(),
         detail: row.detail.clone(),
-        branch: None,
+        branch: row.source_branch.clone(),
         url: row.url.clone(),
         organization: row.organization.clone(),
         project: row.project.clone(),

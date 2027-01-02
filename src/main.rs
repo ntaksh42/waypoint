@@ -32,6 +32,14 @@ fn main() {
         return;
     }
 
+    // アンインストール時に現在のインストールが所有する自動起動・Native Messaging 登録だけを外す。
+    if std::env::args().any(|a| a == "--cleanup-on-uninstall") {
+        let _ = autostart::remove_if_owned();
+        let _ = waypoint::browser_tabs::unregister_native_host();
+        let _ = waypoint::bookmark_editor::unregister_native_host();
+        return;
+    }
+
     let selftest = std::env::args().any(|a| a == "--selftest");
     if std::env::args().any(|a| a == "--startup-timing") {
         startup_timing::enable();

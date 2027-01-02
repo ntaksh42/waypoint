@@ -1,8 +1,10 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
 
 namespace Waypoint.Settings;
 
@@ -17,6 +19,46 @@ public static class AzureClient
         return client;
     }
 
+    private static async Task<JsonNode?> GetJsonAsync(HttpClient client, string url)
+    {
+        using var response = await client.GetAsync(url);
+        EnsureSuccessJsonResponse(response);
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync());
+    }
+
+    private static void EnsureSuccessJsonResponse(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(response.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized =>
+                    "Azure DevOps authentication failed (HTTP 401 Unauthorized). Your PAT may be expired or revoked, or run `az login`.",
+                HttpStatusCode.Forbidden =>
+                    "Azure DevOps permission denied (HTTP 403 Forbidden). Check your PAT scopes or project access.",
+                HttpStatusCode.NotFound =>
+                    "Azure DevOps resource not found (HTTP 404 Not Found). Check the organization and project names.",
+                HttpStatusCode.TooManyRequests =>
+                    "Azure DevOps rate limit exceeded (HTTP 429 Too Many Requests). Try again shortly.",
+                _ => $"Azure DevOps request returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}",
+            });
+        }
+        if (response.StatusCode == HttpStatusCode.NonAuthoritativeInformation)
+        {
+            throw new InvalidOperationException(
+                "Azure DevOps authentication failed (HTTP 203 Non-Authoritative Information). Check your PAT or Azure CLI sign-in.");
+        }
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (!string.IsNullOrWhiteSpace(mediaType)
+            && !mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+            && !mediaType.Equals("text/json", StringComparison.OrdinalIgnoreCase)
+            && !mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Azure DevOps authentication failed or returned non-JSON content ({response.Content.Headers.ContentType}). Check your PAT or Azure CLI sign-in.");
+        }
+    }
+
     public static async Task<IReadOnlyList<string>> LoadProjectsAsync(string organization, string pat)
     {
         using var client = CreateClient(pat);
@@ -27,7 +69,7 @@ public static class AzureClient
             var url = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/_apis/projects?api-version=7.1";
             if (!string.IsNullOrEmpty(continuation)) url += $"&continuationToken={Uri.EscapeDataString(continuation)}";
             using var response = await client.GetAsync(url);
-            response.EnsureSuccessStatusCode();
+            EnsureSuccessJsonResponse(response);
             var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsObject();
             projects.AddRange((body["value"] as JsonArray ?? []).OfType<JsonObject>().Select(project => project["name"]?.GetValue<string>() ?? "").Where(name => name.Length > 0));
             continuation = response.Headers.TryGetValues("x-ms-continuationtoken", out var values) ? values.FirstOrDefault() : null;
@@ -39,7 +81,7 @@ public static class AzureClient
     {
         using var client = CreateClient(pat);
         var url = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/{Uri.EscapeDataString(project)}/_apis/git/repositories?api-version=7.1";
-        var body = JsonNode.Parse(await client.GetStringAsync(url))!.AsObject();
+        var body = (await GetJsonAsync(client, url))!.AsObject();
         return (body["value"] as JsonArray ?? []).OfType<JsonObject>()
             .Select(repository => repository["name"]?.GetValue<string>() ?? "")
             .Where(name => name.Length > 0).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -49,7 +91,7 @@ public static class AzureClient
     {
         using var client = CreateClient(pat);
         var url = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/{Uri.EscapeDataString(project)}/_apis/wit/classificationnodes/areas?$depth=14&api-version=7.1";
-        var root = JsonNode.Parse(await client.GetStringAsync(url))!.AsObject();
+        var root = (await GetJsonAsync(client, url))!.AsObject();
         var names = new List<string>();
         CollectNodes(root, "", names);
         return names;
@@ -61,7 +103,7 @@ public static class AzureClient
         // WIQL REST では @Me / @Today の UI マクロが展開されないため、アカウントの
         // 最近の作業 API を使ってからプロジェクトと期間で絞り込む。
         var url = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/_apis/work/accountmyworkrecentactivity?api-version=7.1";
-        var response = JsonNode.Parse(await client.GetStringAsync(url));
+        var response = await GetJsonAsync(client, url);
         var entries = response as JsonArray ?? response?["value"] as JsonArray ?? [];
         var cutoff = DateTime.UtcNow.AddDays(-90);
         return entries.OfType<JsonObject>().Count(item =>
@@ -76,13 +118,13 @@ public static class AzureClient
         var baseUrl = $"https://dev.azure.com/{Uri.EscapeDataString(organization)}/{Uri.EscapeDataString(project)}";
         var wiql = new JsonObject { ["query"] = AssignedAreaWiql(project) };
         using var response = await client.PostAsync($"{baseUrl}/_apis/wit/wiql?$top=200&api-version=7.1", new StringContent(wiql.ToJsonString(), Encoding.UTF8, "application/json"));
-        response.EnsureSuccessStatusCode();
+        EnsureSuccessJsonResponse(response);
         var ids = (JsonNode.Parse(await response.Content.ReadAsStringAsync())?["workItems"] as JsonArray ?? [])
             .OfType<JsonObject>().Select(item => item["id"]?.GetValue<int?>()).Where(id => id is not null).Cast<int>().ToArray();
         if (ids.Length == 0) return [];
         var request = new JsonObject { ["ids"] = new JsonArray(ids.Select(id => (JsonNode?)id).ToArray()), ["fields"] = new JsonArray("System.AreaPath"), ["errorPolicy"] = "omit" };
         using var areasResponse = await client.PostAsync($"{baseUrl}/_apis/wit/workitemsbatch?api-version=7.1", new StringContent(request.ToJsonString(), Encoding.UTF8, "application/json"));
-        areasResponse.EnsureSuccessStatusCode();
+        EnsureSuccessJsonResponse(areasResponse);
         return (JsonNode.Parse(await areasResponse.Content.ReadAsStringAsync())?["value"] as JsonArray ?? [])
             .OfType<JsonObject>().Select(item => item["fields"]?["System.AreaPath"]?.GetValue<string>()).Where(path => !string.IsNullOrWhiteSpace(path)).Cast<string>()
             .GroupBy(path => path, StringComparer.OrdinalIgnoreCase).OrderByDescending(group => group.Count()).ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase).Select(group => $"{group.Key} ({group.Count()})").ToList();
@@ -112,6 +154,7 @@ public static class AzureCredential
 {
     public const string BearerPrefix = "Bearer ";
     private const string AzureDevOpsResource = "499b84ac-1321-427f-aa17-267ca6975798";
+    private static readonly TimeSpan AzureCliTimeout = TimeSpan.FromSeconds(30);
 
     public static async Task<string> ResolveAsync(string organization, string typedPat)
     {
@@ -137,9 +180,20 @@ public static class AzureCredential
             WorkingDirectory = Environment.SystemDirectory,
         };
         using var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Could not run Azure CLI.");
+        // パイプの詰まりによるデッドロックを防ぐため、終了待ちと同時に読み出す
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        using var timeout = new CancellationTokenSource(AzureCliTimeout);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            throw new InvalidOperationException(
+                $"Azure CLI timed out after {(int)AzureCliTimeout.TotalSeconds} seconds while fetching an access token.");
+        }
         var token = (await output).Trim();
         if (process.ExitCode != 0 || token.Length == 0)
         {

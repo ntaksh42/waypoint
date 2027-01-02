@@ -14,7 +14,9 @@ use windows::Win32::Security::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, w};
 
-use crate::browser_tabs::{EXTENSION_ID, native_host_manifest_dir, set_native_host_registry};
+use crate::browser_tabs::{
+    EXTENSION_ID, native_host_manifest_dir, set_native_host_registry, unregister_native_host_at,
+};
 
 /// 拡張 (`clients/browser_tabs/extension/bookmarks.js`) が接続する Native Messaging host の名前。
 pub const NATIVE_HOST_NAME: &str = "com.ntaksh42.waypoint.bookmarks";
@@ -121,6 +123,17 @@ pub fn register_native_host() -> std::io::Result<()> {
     let manifest_path = directory.join(format!("{NATIVE_HOST_NAME}.json"));
     std::fs::write(&manifest_path, native_host_manifest(&host_exe))?;
     set_native_host_registry(EDGE_NATIVE_HOST_KEY, &manifest_path)
+}
+
+/// Native Messaging host の登録と manifest を、現在のインストール所有分だけ削除する。
+pub fn unregister_native_host() -> std::io::Result<()> {
+    let host_exe = std::env::current_exe()?
+        .parent()
+        .map(|dir| dir.join(HOST_EXE))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, HOST_EXE))?;
+    let manifest_dir = native_host_manifest_dir()?;
+    unregister_native_host_at(&[EDGE_NATIVE_HOST_KEY], &host_exe, &manifest_dir);
+    Ok(())
 }
 
 fn native_host_manifest(host_exe: &Path) -> Vec<u8> {

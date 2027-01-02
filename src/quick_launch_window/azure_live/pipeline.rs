@@ -6,7 +6,8 @@ use std::time::Instant;
 use super::super::search::{next_azure_reply_id, populate_empty_message, populate_list};
 use super::super::{MAX_LIST_RESULTS, RowKind, STATE, State, WM_QUICK_LAUNCH_AZURE_RESULTS};
 use super::{
-    LiveSearchKind, apply_live_results, invalidate_azure_live_searches, show_disabled_message,
+    AzureLiveSearchStart, LiveSearchKind, apply_live_results, invalidate_azure_live_searches,
+    show_disabled_message, show_suppression_message, suppress_reason,
 };
 use crate::quick_launch::Entry;
 
@@ -42,24 +43,38 @@ pub(in crate::quick_launch_window) fn start_azure_pipeline_live_search(
     filter: crate::quick_launch::PipelineFilter,
     query: &str,
 ) -> bool {
+    matches!(
+        try_start_azure_pipeline_live_search(state, filter, query),
+        AzureLiveSearchStart::Started
+    )
+}
+
+pub(super) fn try_start_azure_pipeline_live_search(
+    state: &RefCell<State>,
+    filter: crate::quick_launch::PipelineFilter,
+    query: &str,
+) -> AzureLiveSearchStart {
     let (list, window, settings) = {
         let state = state.borrow();
         (state.list, state.window, state.azure_devops.clone())
     };
     let (Some(list), Some(window)) = (list, window) else {
-        return false;
+        return AzureLiveSearchStart::Suppressed(None);
     };
     if !settings.enabled {
         show_disabled_message(state, list);
-        return false;
+        return AzureLiveSearchStart::Suppressed(None);
     }
     let key = format!("pipeline:{filter:?}:{}", query.trim());
-    if !state.borrow_mut().azure_live_search_gate.try_start(
-        LiveSearchKind::Pipelines,
-        &key,
-        Instant::now(),
-    ) {
-        return false;
+    let decision = state
+        .borrow_mut()
+        .azure_live_search_gate
+        .try_start_with_reason(LiveSearchKind::Pipelines, &key, Instant::now());
+    if let Some(reason) = suppress_reason(decision) {
+        if state.borrow().azure_live_combined.is_none() {
+            show_suppression_message(state, reason);
+        }
+        return AzureLiveSearchStart::Suppressed(Some(reason));
     }
     let (reply_id, progress) = {
         let mut state = state.borrow_mut();
@@ -91,7 +106,7 @@ pub(in crate::quick_launch_window) fn start_azure_pipeline_live_search(
         window,
         WM_QUICK_LAUNCH_AZURE_RESULTS,
     );
-    true
+    AzureLiveSearchStart::Started
 }
 
 pub(in crate::quick_launch_window) fn accepts_azure_pipeline_reply(

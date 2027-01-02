@@ -38,7 +38,7 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             // 表示前に Close() すると App.OnStartup の Show() で InvalidOperationException になる。
-            MessageBox.Show($"Could not read the configuration. It was not changed.\n\n{error.Message}", "Waypoint", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Could not finish loading the configuration.\n\n{error.Message}", "Waypoint", MessageBoxButton.OK, MessageBoxImage.Error);
             LoadedSuccessfully = false;
         }
     }
@@ -302,15 +302,24 @@ public partial class MainWindow : Window
     {
         if (_selectedMenu is null || !string.IsNullOrWhiteSpace(ItemSearch.Text)) return;
         var rows = SelectedRows();
-        if (rows.Count == 0 || (delta < 0 && rows[0].Index == 0) || (delta > 0 && rows[^1].Index == _selectedMenu.Items.Count - 1)) return;
-        foreach (var row in delta < 0 ? rows : rows.AsEnumerable().Reverse())
+        if (rows.Count == 0 || !MoveItems(_selectedMenu.Items, rows.Select(row => row.Index).ToList(), delta)) return;
+        Changed(); RebuildTree(); RefreshItems();
+    }
+
+    internal static bool MoveItems(JsonArray items, IReadOnlyList<int> selectedIndices, int delta)
+    {
+        if (delta == 0 || selectedIndices.Count == 0 || items.Count < 2) return false;
+        var ordered = selectedIndices.Where(i => i >= 0 && i < items.Count).Distinct().OrderBy(i => i).ToList();
+        var blocked = new HashSet<int>();
+        var moved = false;
+        foreach (var index in delta < 0 ? ordered : ordered.AsEnumerable().Reverse())
         {
-            var other = row.Index + delta;
-            (_selectedMenu.Items[row.Index], _selectedMenu.Items[other]) = (_selectedMenu.Items[other], _selectedMenu.Items[row.Index]);
+            var other = index + delta;
+            if (other < 0 || other >= items.Count || blocked.Contains(other)) { blocked.Add(index); continue; }
+            // JsonArray の要素は親を持つため、タプル代入ではなく外してから挿入する。
+            var item = items[index]; items.RemoveAt(index); items.Insert(other, item); moved = true;
         }
-        Changed();
-        RebuildTree();
-        RefreshItems();
+        return moved;
     }
 
     private void AddVariable_Click(object sender, RoutedEventArgs e) { _variables.Add(new VariableRow("", "")); Changed(); }

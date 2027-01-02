@@ -59,9 +59,12 @@ struct DirItem {
 /// ディレクトリの中身を、種別と更新日時つきで返す。
 ///
 /// Windows の `DirEntry::metadata` は列挙で得た情報をそのまま返すので、
-/// 1 件ずつ `is_dir` / `metadata` で stat し直さずに済む。シンボリックリンクだけは
-/// 列挙の情報がリンク自身のものなので、リンク先を引き直す。
+/// 1 件ずつ `is_dir` / `metadata` で stat し直さずに済む。シンボリックリンクと
+/// NTFS ジャンクション (再解析ポイント) だけはリンク自身の情報なので引き直す。
 fn read_dir_entries(dir: &Path) -> Vec<DirItem> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -70,7 +73,8 @@ fn read_dir_entries(dir: &Path) -> Vec<DirItem> {
         .filter_map(|entry| {
             let path = entry.path();
             let mut meta = entry.metadata().ok()?;
-            let is_symlink = meta.file_type().is_symlink();
+            let is_symlink = meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0;
             if is_symlink {
                 meta = std::fs::metadata(&path).ok()?;
             }
@@ -112,6 +116,38 @@ mod tests {
             year.join("rollout-2026-12-02T17-21-00-019e9275-04bd-7740-bcf4-850037b2ce82.jsonl");
         std::fs::write(&session, []).unwrap();
         symlink_dir(&root, &cycle).unwrap();
+
+        let files = codex_rollout_files(&root);
+        std::fs::remove_dir(&cycle).unwrap();
+        std::fs::remove_dir(&alias).unwrap();
+        std::fs::remove_file(session).unwrap();
+        std::fs::remove_dir(year).unwrap();
+        std::fs::remove_dir(root).unwrap();
+
+        assert_eq!(files.len(), 1, "{files:?}");
+    }
+
+    #[test]
+    fn codex_scans_a_session_directory_only_once_when_it_has_a_junction() {
+        let id = windows::core::GUID::new().unwrap().to_u128();
+        let root = std::env::temp_dir().join(format!("waypoint-session-junction-{id:x}"));
+        let year = root.join("2026");
+        let alias = root.join("linked");
+        let cycle = year.join("parent");
+        std::fs::create_dir_all(&year).unwrap();
+        let session =
+            year.join("rollout-2026-12-02T17-21-00-019e9275-04bd-7740-bcf4-850037b2ce82.jsonl");
+        std::fs::write(&session, []).unwrap();
+        let mklink = |link: &Path, target: &Path| {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap()
+        };
+        assert!(mklink(&alias, &year).success());
+        assert!(mklink(&cycle, &root).success());
 
         let files = codex_rollout_files(&root);
         std::fs::remove_dir(&cycle).unwrap();

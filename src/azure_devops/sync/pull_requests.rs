@@ -19,7 +19,7 @@ use super::super::cache;
 use super::super::convert::{encode_segment, pull_request_cached_row_to_candidate, valid_project};
 use super::super::credential::load_credential;
 use super::super::{Candidate, item_id_query, title_match_quality};
-use super::common::{join_worker, lock_recovering};
+use super::common::{credential_error_message, format_failure, join_worker, lock_recovering};
 use super::work_items::WorkItemReply;
 
 /// PR のライブ検索結果。フィールドは `WorkItemReply` と同じ形だが、
@@ -30,7 +30,7 @@ pub type PullRequestReply = WorkItemReply;
 type PullRequestFetchOutcome<'a> = (
     &'a crate::config::AzureDevOpsProject,
     &'static str,
-    Result<Vec<Candidate>, String>,
+    Result<(Vec<Candidate>, bool), String>,
 );
 
 /// `az pr` 等がキャッシュ検索で 0 件だったとき、ユーザーが明示的に選んで
@@ -64,6 +64,7 @@ pub fn search_pull_requests_live_async(
     thread::spawn(move || {
         let mut results = Vec::new();
         let mut failures = Vec::new();
+        let mut missing_identity_orgs = Vec::new();
         match http_client() {
             Ok(client) => {
                 let targets: Vec<_> = settings
@@ -106,42 +107,49 @@ pub fn search_pull_requests_live_async(
                                         (pat, user)
                                     })
                                 }) {
-                                    Some(Ok((pat, user))) => match item_id {
-                                        Some(id) => fetch_pull_request_by_id(
-                                            client,
-                                            project,
-                                            pat,
-                                            user.as_deref(),
-                                            id,
-                                        )
-                                        .map(|row| row.into_iter().collect::<Vec<_>>()),
-                                        None => {
-                                            let repository_id = resolve_scoped_repository_id(
-                                                client, project, pat, repo_scope,
-                                            );
-                                            if let ScopedRepository::Missing = repository_id {
-                                                Ok(Vec::new())
-                                            } else {
-                                                fetch_pull_requests_live(
-                                                    client,
-                                                    project,
-                                                    pat,
-                                                    user.as_deref(),
-                                                    status,
-                                                    repository_id.as_deref(),
-                                                )
+                                    Some(Ok((pat, user))) => {
+                                        let identity_known = user.is_some();
+                                        match item_id {
+                                            Some(id) => fetch_pull_request_by_id(
+                                                client,
+                                                project,
+                                                pat,
+                                                user.as_deref(),
+                                                id,
+                                            )
+                                            .map(|row| row.into_iter().collect::<Vec<_>>()),
+                                            None => {
+                                                let repository_id = resolve_scoped_repository_id(
+                                                    client, project, pat, repo_scope,
+                                                );
+                                                if let ScopedRepository::Missing = repository_id {
+                                                    Ok(Vec::new())
+                                                } else {
+                                                    fetch_pull_requests_live(
+                                                        client,
+                                                        project,
+                                                        pat,
+                                                        user.as_deref(),
+                                                        status,
+                                                        repository_id.as_deref(),
+                                                    )
+                                                }
                                             }
                                         }
+                                        .map(|rows| {
+                                            let candidates = rows
+                                                .iter()
+                                                .map(|row| {
+                                                    pull_request_cached_row_to_candidate(
+                                                        project, row,
+                                                    )
+                                                })
+                                                .collect();
+                                            (candidates, identity_known)
+                                        })
                                     }
-                                    .map(|rows| {
-                                        rows.iter()
-                                            .map(|row| {
-                                                pull_request_cached_row_to_candidate(project, row)
-                                            })
-                                            .collect()
-                                    }),
-                                    Some(Err(_)) | None => {
-                                        Err(format!("{}: no PAT", project.organization))
+                                    cached => {
+                                        Err(credential_error_message(&project.organization, cached))
                                     }
                                 };
                                 (project, status, outcome)
@@ -159,13 +167,18 @@ pub fn search_pull_requests_live_async(
                 });
                 for (project, status, outcome) in outcomes {
                     match outcome {
-                        Ok(found) => results.extend(found),
+                        Ok((found, identity_known)) => {
+                            if !identity_known {
+                                missing_identity_orgs.push(project.organization.clone());
+                            }
+                            results.extend(found);
+                        }
                         Err(error) => {
                             crate::panic_log::record(&format!(
                                 "azure devops: live pull request search {}/{} ({status}) failed: {error}",
                                 project.organization, project.project
                             ));
-                            failures.push(format!("{}/{}", project.organization, project.project));
+                            failures.push(format_failure(project, &error));
                         }
                     }
                 }
@@ -240,12 +253,12 @@ pub fn search_pull_requests_live_async(
                 statuses.join("/")
             )
         };
-        let empty_message = Some(super::live_message::live_message(
-            results.is_empty(),
-            &failures,
-            &no_results,
-            &range,
-        ));
+        let mut message_text =
+            super::live_message::live_message(results.is_empty(), &failures, &no_results, &range);
+        if let Some(notice) = missing_identity_notice(filter, &missing_identity_orgs) {
+            message_text = format!("{message_text} — {notice}");
+        }
+        let empty_message = Some(message_text);
         let mut pending = lock_recovering(pending_pull_requests());
         pending.insert(
             request_id,
@@ -316,6 +329,79 @@ fn resolve_scoped_repository_id(
                 project.organization, project.project
             ));
             ScopedRepository::Unscoped
+        }
+    }
+}
+
+fn has_personal_filter(filter: PullRequestFilter) -> bool {
+    filter.mine
+        || filter.author
+        || filter.reviewer
+        || filter.needs_review
+        || filter.waiting
+        || filter.ready
+}
+
+fn missing_identity_notice(filter: PullRequestFilter, orgs: &[String]) -> Option<String> {
+    if !has_personal_filter(filter) || orgs.is_empty() {
+        return None;
+    }
+    let mut unique = orgs.to_vec();
+    unique.sort();
+    unique.dedup();
+    Some(format!(
+        "Personal filters could not be evaluated (user identity unavailable for {}).",
+        unique.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_identity_notice_is_added_only_for_personal_filters() {
+        let orgs = vec!["org-b".into(), "org-a".into(), "org-a".into()];
+        assert_eq!(
+            missing_identity_notice(PullRequestFilter::default(), &orgs),
+            None
+        );
+
+        let draft_only = PullRequestFilter {
+            draft: true,
+            ..PullRequestFilter::default()
+        };
+        assert_eq!(missing_identity_notice(draft_only, &orgs), None);
+
+        for filter in [
+            PullRequestFilter {
+                mine: true,
+                ..PullRequestFilter::default()
+            },
+            PullRequestFilter {
+                author: true,
+                ..PullRequestFilter::default()
+            },
+            PullRequestFilter {
+                reviewer: true,
+                ..PullRequestFilter::default()
+            },
+            PullRequestFilter {
+                needs_review: true,
+                ..PullRequestFilter::default()
+            },
+            PullRequestFilter {
+                waiting: true,
+                ..PullRequestFilter::default()
+            },
+            PullRequestFilter {
+                ready: true,
+                ..PullRequestFilter::default()
+            },
+        ] {
+            let notice = missing_identity_notice(filter, &orgs).expect("notice");
+            assert!(notice.contains("Personal filters could not be evaluated"));
+            assert!(notice.contains("org-a, org-b"));
         }
     }
 }

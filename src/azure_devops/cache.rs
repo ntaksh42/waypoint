@@ -25,11 +25,10 @@ pub(crate) struct CachedRow {
     pub(crate) is_mine: bool,
     pub(crate) is_author: bool,
     pub(crate) is_reviewer: bool,
-    /// 以下 5 つは PR の JSON から導出する絞り込み用フラグ。SQLite へは
-    /// 書かない (永続化するのは Completed/Abandoned の履歴だけで、どれも
-    /// Active 前提のため常に false になる)。ライブ検索 (`az pr` の
-    /// `Ctrl+Enter`) が `PullRequestFilter` をキャッシュ検索と同じ条件で
-    /// 適用できるようにするために持つ。
+    /// 以下 6 つは SQLite へは書かない。`is_draft` 以降の 5 つは Active PR 前提の
+    /// 導出フラグ (永続化するのは Completed/Abandoned の履歴だけ)、`source_branch`
+    /// はライブ PR の表示・コピー (`Ctrl+Shift+C`) 用。
+    pub(crate) source_branch: Option<String>,
     pub(crate) is_draft: bool,
     pub(crate) needs_my_review: bool,
     pub(crate) waiting_for_others: bool,
@@ -81,6 +80,8 @@ pub(super) fn init_schema(connection: &Connection) -> Result<(), String> {
                 detail TEXT NOT NULL,
                 url TEXT NOT NULL,
                 is_mine INTEGER NOT NULL DEFAULT 0,
+                is_author INTEGER NOT NULL DEFAULT 0,
+                is_reviewer INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (organization, project, kind, item_id)
             );
             CREATE TABLE IF NOT EXISTS project_state (
@@ -123,6 +124,14 @@ pub(super) fn init_schema(connection: &Connection) -> Result<(), String> {
     add_column_if_missing(
         connection,
         "ALTER TABLE candidates ADD COLUMN is_mine INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        connection,
+        "ALTER TABLE candidates ADD COLUMN is_author INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        connection,
+        "ALTER TABLE candidates ADD COLUMN is_reviewer INTEGER NOT NULL DEFAULT 0",
     )?;
     add_column_if_missing(
         connection,
@@ -204,8 +213,8 @@ fn replace_project_cache_conn(
         let mut statement = transaction
             .prepare(
                 "INSERT OR REPLACE INTO candidates
-                 (organization, project, kind, item_id, status, name, detail, url, is_mine)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (organization, project, kind, item_id, status, name, detail, url, is_mine, is_author, is_reviewer)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .map_err(|error| error.to_string())?;
         for row in rows {
@@ -220,6 +229,8 @@ fn replace_project_cache_conn(
                     row.detail,
                     row.url,
                     row.is_mine as i64,
+                    row.is_author as i64,
+                    row.is_reviewer as i64,
                 ])
                 .map_err(|error| error.to_string())?;
         }

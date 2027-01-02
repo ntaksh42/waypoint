@@ -425,10 +425,10 @@ pub(crate) fn dedup_by_path(entries: Vec<Entry>) -> Vec<Entry> {
 }
 
 /// ローカルパスの重複判定キー。区切り文字を `\` に揃え、ルート以外の末尾 `\` を落とす。
-/// URL (`://` を含むもの) は区切り文字を変えない。
+/// URL (`://` を含むもの) はスキームとホストだけを小文字化し、パス以降の大小は保つ。
 fn path_dedup_key(path: &str) -> String {
-    if path.contains("://") {
-        return path.to_lowercase();
+    if let Some(url_key) = super::normalize_url_key(path.trim_start()) {
+        return url_key;
     }
     let normalized = path.replace('/', "\\").to_lowercase();
     let trimmed = normalized.trim_end_matches('\\');

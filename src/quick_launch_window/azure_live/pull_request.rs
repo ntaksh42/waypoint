@@ -6,7 +6,8 @@ use std::time::Instant;
 use super::super::search::{next_azure_reply_id, populate_empty_message, populate_list};
 use super::super::{MAX_LIST_RESULTS, RowKind, STATE, State, WM_QUICK_LAUNCH_AZURE_RESULTS};
 use super::{
-    LiveSearchKind, apply_live_results, invalidate_azure_live_searches, show_disabled_message,
+    AzureLiveSearchStart, LiveSearchKind, apply_live_results, invalidate_azure_live_searches,
+    show_disabled_message, show_suppression_message, suppress_reason,
 };
 use crate::quick_launch::Entry;
 
@@ -87,28 +88,42 @@ pub(in crate::quick_launch_window) fn start_azure_pull_request_live_search(
     filter: crate::quick_launch::PullRequestFilter,
     query: &str,
 ) -> bool {
+    matches!(
+        try_start_azure_pull_request_live_search(state, filter, query),
+        AzureLiveSearchStart::Started
+    )
+}
+
+pub(super) fn try_start_azure_pull_request_live_search(
+    state: &RefCell<State>,
+    filter: crate::quick_launch::PullRequestFilter,
+    query: &str,
+) -> AzureLiveSearchStart {
     let (list, window, settings) = {
         let state = state.borrow();
         (state.list, state.window, state.azure_devops.clone())
     };
     let (Some(list), Some(window)) = (list, window) else {
-        return false;
+        return AzureLiveSearchStart::Suppressed(None);
     };
     if !settings.enabled {
         show_disabled_message(state, list);
-        return false;
+        return AzureLiveSearchStart::Suppressed(None);
     }
     let filter = filter.for_live();
     // gate のキーには絞り込み条件を全部入れる。status と mine だけだと
     // `az pr active author x` → `az pr active reviewer x` のような切り替えが
     // 同じキーとみなされ、クールダウン中の 2 本目が黙って握り潰される。
     let key = format!("pr:{filter:?}:{}", query.trim());
-    if !state.borrow_mut().azure_live_search_gate.try_start(
-        LiveSearchKind::PullRequests,
-        &key,
-        Instant::now(),
-    ) {
-        return false;
+    let decision = state
+        .borrow_mut()
+        .azure_live_search_gate
+        .try_start_with_reason(LiveSearchKind::PullRequests, &key, Instant::now());
+    if let Some(reason) = suppress_reason(decision) {
+        if state.borrow().azure_live_combined.is_none() {
+            show_suppression_message(state, reason);
+        }
+        return AzureLiveSearchStart::Suppressed(Some(reason));
     }
     let (reply_id, progress) = {
         let mut state = state.borrow_mut();
@@ -150,7 +165,7 @@ pub(in crate::quick_launch_window) fn start_azure_pull_request_live_search(
         window,
         WM_QUICK_LAUNCH_AZURE_RESULTS,
     );
-    true
+    AzureLiveSearchStart::Started
 }
 
 pub(in crate::quick_launch_window) fn accepts_azure_pull_request_reply(
@@ -185,14 +200,7 @@ pub(in crate::quick_launch_window) fn handle_azure_pull_request_results(reply_id
             .candidates
             .into_iter()
             .take(MAX_LIST_RESULTS)
-            .map(|candidate| Entry {
-                azure: Some(crate::quick_launch::AzureMeta::from_candidate(&candidate)),
-                name: candidate.name,
-                breadcrumb: candidate.detail,
-                path: candidate.url.clone(),
-                action: crate::quick_launch::Action::OpenUrl(candidate.url),
-                branch: None,
-            })
+            .map(pull_request_entry_from_candidate)
             .collect();
         let (labels, rows, empty_message) = apply_live_results(
             &mut state,
@@ -211,5 +219,49 @@ pub(in crate::quick_launch_window) fn handle_azure_pull_request_results(reply_id
         } else {
             populate_empty_message(list, empty_message.as_deref());
         }
+    }
+}
+
+fn pull_request_entry_from_candidate(candidate: crate::azure_devops::Candidate) -> Entry {
+    Entry {
+        azure: Some(crate::quick_launch::AzureMeta::from_candidate(&candidate)),
+        name: candidate.name,
+        breadcrumb: candidate.detail,
+        path: candidate.url.clone(),
+        action: crate::quick_launch::Action::OpenUrl(candidate.url),
+        branch: candidate.branch,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::azure_devops::{Candidate, Kind};
+
+    #[test]
+    fn live_pull_request_entry_preserves_source_branch() {
+        let candidate = Candidate {
+            kind: Kind::PullRequest,
+            status: "active".into(),
+            name: "PR 12: Keep branch".into(),
+            detail: "Azure DevOps — org/proj — active — feat/demo → main".into(),
+            branch: Some("feat/demo".into()),
+            url: "https://dev.azure.com/org/proj/_git/app/pullrequest/12".into(),
+            organization: "org".into(),
+            project: "proj".into(),
+            aliases: Vec::new(),
+            priority: 0,
+            is_mine: false,
+            is_author: false,
+            is_reviewer: false,
+            needs_my_review: false,
+            waiting_for_others: false,
+            is_draft: false,
+            ready_to_complete: false,
+            is_stale: false,
+            work_item_type: None,
+        };
+        let entry = pull_request_entry_from_candidate(candidate);
+        assert_eq!(entry.branch.as_deref(), Some("feat/demo"));
     }
 }

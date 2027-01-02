@@ -266,6 +266,7 @@ impl Entry {
             Action::OpenWithDefaultHandler
                 if self
                     .path
+                    .trim_start()
                     .get(..6)
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")) =>
             {
@@ -432,6 +433,26 @@ pub fn agent_session_entries(sessions: &[crate::agent_sessions::Session]) -> Vec
             branch: None,
         })
         .collect()
+}
+
+/// URL (`scheme://host[:port]/path?query#fragment`) の比較用キーを返す。
+/// scheme と host だけ小文字化し、path / query / fragment / userinfo の大文字小文字は保持する。
+pub(crate) fn normalize_url_key(value: &str) -> Option<String> {
+    let (scheme, rest) = value.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(host_end);
+    let authority = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => format!("{userinfo}@{}", host.to_lowercase()),
+        None => authority.to_lowercase(),
+    };
+    Some(format!("{}://{authority}{tail}", scheme.to_lowercase()))
 }
 
 /// `??` の検索語から Web 検索の確定候補を 1 件作る (FR-9.21)。

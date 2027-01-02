@@ -57,7 +57,8 @@ public sealed class ConfigStore
         Root = TryParseObject(ReadTextOrNull(Path.ChangeExtension(ConfigPath, "bak.json"))) ?? DefaultConfig();
         EnsureShape();
         ApplySharedSettings();
-        Save(_diskVersion);
+        if (!Save(_diskVersion))
+            throw new IOException("Waypoint saved config.json, but could not update shared.json. Save again to retry.");
     }
 
     private void ApplySharedSettings()

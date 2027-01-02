@@ -59,7 +59,10 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
             if revealable {
                 hints.push(REVEAL);
             }
-            hints.extend([COPY_PATH, FAVORITE]);
+            hints.push(COPY_PATH);
+            if !super::operations::is_shell_target(&entry.path) {
+                hints.push(FAVORITE);
+            }
         }
         Action::LaunchApp | Action::OpenWithDefaultHandler => {
             if super::operations::is_elevatable_entry(entry) {
@@ -68,7 +71,10 @@ pub(super) fn footer_hints(entry: Option<&Entry>) -> Vec<(&'static str, &'static
             if revealable {
                 hints.push(REVEAL);
             }
-            hints.extend([COPY_PATH, FAVORITE]);
+            hints.push(COPY_PATH);
+            if !super::operations::is_shell_target(&entry.path) {
+                hints.push(FAVORITE);
+            }
         }
         Action::OpenEditorWorkspace(_, uri, _) if uri.starts_with("vscode-remote://") => {
             hints.push(("Ctrl+C", "Copy URI"));

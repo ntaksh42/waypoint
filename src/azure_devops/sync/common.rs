@@ -41,6 +41,49 @@ pub(super) fn join_worker<T>(handle: thread::ScopedJoinHandle<'_, T>) -> Result<
         .map_err(|_| "Azure DevOps worker panicked.".to_string())
 }
 
+/// 認証情報取得の失敗理由を落とさずに呼び出し元へ渡す。
+pub(super) fn credential_error_message<T>(
+    organization: &str,
+    cached: Option<&Result<T, String>>,
+) -> String {
+    match cached {
+        Some(Err(error)) => error.clone(),
+        _ => format!("No PAT is saved for Azure DevOps organization \"{organization}\"."),
+    }
+}
+
+/// Live 検索の `failures` 配列へ載せる短い失敗理由。
+pub(super) fn format_failure(project: &crate::config::AzureDevOpsProject, error: &str) -> String {
+    let reason = concise_error_reason(error);
+    format!("{}/{}: {reason}", project.organization, project.project)
+}
+
+fn concise_error_reason(error: &str) -> String {
+    if error.contains("HTTP 401") {
+        return "HTTP 401 auth failed".to_string();
+    }
+    if error.contains("HTTP 403") {
+        return "HTTP 403 permission denied".to_string();
+    }
+    if error.contains("HTTP 404") {
+        return "HTTP 404 not found".to_string();
+    }
+    if error.contains("HTTP 429") {
+        return "HTTP 429 rate limited".to_string();
+    }
+    if error.contains("HTTP 203") {
+        return "HTTP 203 auth failed".to_string();
+    }
+    let first_line = error.lines().next().unwrap_or(error).trim();
+    const MAX_LEN: usize = 90;
+    if first_line.chars().count() <= MAX_LEN {
+        first_line.to_string()
+    } else {
+        let truncated: String = first_line.chars().take(MAX_LEN - 1).collect();
+        format!("{truncated}…")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RefreshWork {
     PruneOnly,
@@ -180,18 +223,21 @@ pub fn refresh_async(settings: AzureDevOpsSettings, notify: HWND, message: u32) 
                                 let client = &client;
                                 let pats = &pats;
                                 scope.spawn(move || {
-                                    let Some(Ok(pat)) = pats
-                                        .get_or_init(&project.organization, || {
-                                            load_credential(&project.organization)
-                                        })
-                                    else {
-                                        let _ = cache::record_project_error(
-                                            project,
-                                            "No PAT is saved and Azure CLI sign-in is not available.",
-                                        );
-                                        return;
+                                    let pat = match pats.get_or_init(&project.organization, || {
+                                        load_credential(&project.organization)
+                                    }) {
+                                        Some(Ok(pat)) => pat,
+                                        cached => {
+                                            let error = credential_error_message(
+                                                &project.organization,
+                                                cached,
+                                            );
+                                            let _ = cache::record_project_error(project, &error);
+                                            return;
+                                        }
                                     };
-                                    if let Err(error) = refresh_project(client, project, pat, force) {
+                                    if let Err(error) = refresh_project(client, project, pat, force)
+                                    {
                                         crate::panic_log::record(&format!(
                                             "azure devops: refresh {}/{} failed: {error}",
                                             project.organization, project.project
@@ -415,6 +461,20 @@ mod tests {
                 .unwrap()
                 .unwrap_err(),
             "cache read failed"
+        );
+    }
+
+    #[test]
+    fn credential_error_message_preserves_actual_failure_reason() {
+        let err: Result<String, String> =
+            Err("No PAT is saved. Azure CLI timed out after 30 seconds.".into());
+        assert_eq!(
+            super::credential_error_message("org", Some(&err)),
+            "No PAT is saved. Azure CLI timed out after 30 seconds."
+        );
+        assert_eq!(
+            super::credential_error_message("org", None::<&Result<String, String>>),
+            "No PAT is saved for Azure DevOps organization \"org\"."
         );
     }
 }
