@@ -11,6 +11,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
 use windows::core::HSTRING;
 
+use super::azure_live::{CombinedLiveSearch, LiveSearchKind};
 use super::list::{build_rows, populate_list, with_message};
 use super::operations::{MenuItem, operations, replaced_action};
 use super::{RowKind, STATE, State};
@@ -27,6 +28,10 @@ struct Saved {
     badge: Option<&'static str>,
     everything_active: bool,
     azure_live_shown: bool,
+    azure_work_items_active: bool,
+    azure_pull_requests_live_active: bool,
+    azure_pipelines_live_active: bool,
+    azure_live_combined: Option<CombinedLiveSearch>,
 }
 
 /// 操作一覧の状態。
@@ -36,10 +41,54 @@ pub(in crate::quick_launch_window) struct ActionMenu {
     saved: Saved,
     /// 検索欄を戻している間は、`EN_CHANGE` で一覧を組み直さない。
     closing: bool,
+    /// 操作一覧中に届いた Azure Live 検索の応答 ID。閉じるまで取り出さない (#309)。
+    deferred_azure: Vec<(LiveSearchKind, u32)>,
 }
 
 pub(super) fn is_active() -> bool {
     STATE.with(|state| state.borrow().action_menu.is_some())
+}
+
+/// 操作一覧が開いている間に届いた Azure Live 検索の応答を保留する (#309)。
+/// 保存済みの実行中要求に一致しない応答なら `false` を返し、通常処理へ流す。
+pub(super) fn defer_azure_reply(kind: LiveSearchKind, reply_id: u32) -> bool {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let expected = match kind {
+            LiveSearchKind::WorkItems => state.azure_work_item_reply_id,
+            LiveSearchKind::PullRequests => state.azure_pull_request_reply_id,
+            LiveSearchKind::Pipelines => state.azure_pipeline_reply_id,
+        };
+        let Some(menu) = state.action_menu.as_mut() else {
+            return false;
+        };
+        let active = match kind {
+            LiveSearchKind::WorkItems => menu.saved.azure_work_items_active,
+            LiveSearchKind::PullRequests => menu.saved.azure_pull_requests_live_active,
+            LiveSearchKind::Pipelines => menu.saved.azure_pipelines_live_active,
+        };
+        if !active || expected != reply_id {
+            return false;
+        }
+        if !menu.deferred_azure.contains(&(kind, reply_id)) {
+            menu.deferred_azure.push((kind, reply_id));
+        }
+        true
+    })
+}
+
+fn replay_deferred_azure(deferred: Vec<(LiveSearchKind, u32)>) {
+    for (kind, reply_id) in deferred {
+        match kind {
+            LiveSearchKind::WorkItems => {
+                super::azure_live::handle_azure_work_item_results(reply_id)
+            }
+            LiveSearchKind::PullRequests => {
+                super::azure_live::handle_azure_pull_request_results(reply_id)
+            }
+            LiveSearchKind::Pipelines => super::azure_live::handle_azure_pipeline_results(reply_id),
+        }
+    }
 }
 
 /// `Ctrl+K`: 選択中の候補の操作一覧を開く。
@@ -74,18 +123,26 @@ pub(super) fn begin() {
             badge: state.badge,
             everything_active: state.everything_active,
             azure_live_shown: state.azure_live_shown,
+            azure_work_items_active: state.azure_work_items_active,
+            azure_pull_requests_live_active: state.azure_pull_requests_live_active,
+            azure_pipelines_live_active: state.azure_pipelines_live_active,
+            azure_live_combined: state.azure_live_combined.take(),
         };
         state.action_menu = Some(ActionMenu {
             items: operations(&target, can_browse),
             target,
             saved,
             closing: false,
+            deferred_azure: Vec::new(),
         });
         // 開いている間に届く非同期の応答と Tab の保留で、一覧を上書きさせない
+        // (Azure の実行状態は Saved に退避し、閉じるときに戻す: #309)
         super::azure_live::invalidate_azure_live_searches(&mut state);
         state.everything_active = false;
         state.path_tab_pending = None;
         state.previous_query = None;
+        // コピー直後の COPIED バッジを ACTIONS へ切り替える (#310)
+        state.copy_feedback = false;
         true
     });
     if !opened {
@@ -151,6 +208,12 @@ pub(super) fn render(state: &RefCell<State>) -> bool {
 
 /// 一覧を閉じて開く前の検索結果へ戻る。戻した対象の候補を返す。
 pub(super) fn close() -> Option<Entry> {
+    let (target, deferred) = close_inner()?;
+    replay_deferred_azure(deferred);
+    Some(target)
+}
+
+fn close_inner() -> Option<(Entry, Vec<(LiveSearchKind, u32)>)> {
     let (edit, query) = STATE.with(|state| {
         let mut state = state.borrow_mut();
         let menu = state.action_menu.as_mut()?;
@@ -159,33 +222,44 @@ pub(super) fn close() -> Option<Entry> {
         Some((state.edit?, query))
     })?;
     set_text(edit, &query);
-    let (target, list, labels, rows, selected_row, window, dpi) = STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let ActionMenu { target, saved, .. } = state.action_menu.take()?;
-        let labels = labels_for(&saved);
-        state.results = saved.results;
-        state.rows = saved.rows.clone();
-        state.empty_message = saved.empty_message;
-        state.highlight_term = saved.highlight_term;
-        state.badge = saved.badge;
-        state.everything_active = saved.everything_active;
-        state.azure_live_shown = saved.azure_live_shown;
-        Some((
-            target,
-            state.list,
-            labels,
-            saved.rows,
-            saved.selected_row,
-            state.window,
-            state.dpi,
-        ))
-    })?;
+    let (target, deferred, list, labels, rows, selected_row, window, dpi) =
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let ActionMenu {
+                target,
+                saved,
+                deferred_azure,
+                ..
+            } = state.action_menu.take()?;
+            let labels = labels_for(&saved);
+            state.results = saved.results;
+            state.rows = saved.rows.clone();
+            state.empty_message = saved.empty_message;
+            state.highlight_term = saved.highlight_term;
+            state.badge = saved.badge;
+            state.everything_active = saved.everything_active;
+            state.azure_live_shown = saved.azure_live_shown;
+            state.azure_work_items_active = saved.azure_work_items_active;
+            state.azure_pull_requests_live_active = saved.azure_pull_requests_live_active;
+            state.azure_pipelines_live_active = saved.azure_pipelines_live_active;
+            state.azure_live_combined = saved.azure_live_combined;
+            Some((
+                target,
+                deferred_azure,
+                state.list,
+                labels,
+                saved.rows,
+                saved.selected_row,
+                state.window,
+                state.dpi,
+            ))
+        })?;
     if let Some(list) = list {
         populate_list(list, &labels, &rows);
         super::input::select_at(Some(list), selected_row);
     }
     super::search::invalidate_search_bar(window, dpi);
-    Some(target)
+    Some((target, deferred))
 }
 
 /// 保存した行の並びから、リストボックスのラベルを作り直す。
@@ -217,34 +291,35 @@ pub(super) fn run() {
     else {
         return;
     };
-    let Some(target) = close() else {
+    let Some((target, deferred)) = close_inner() else {
         return;
     };
     // 実行系は一覧の選択行を対象にする。戻した選択が対象でなければ何もしない
-    if super::input::selected_entry().as_ref() != Some(&target) {
-        return;
+    if super::input::selected_entry().as_ref() == Some(&target) {
+        let editor = STATE.with(|state| state.borrow().index.editor_command.clone());
+        if let Some(action) = replaced_action(operation, &editor) {
+            super::input::queue_selected_as(action);
+        } else {
+            match operation {
+                Operation::Run => super::input::queue_selected_as(target.action),
+                Operation::Browse => super::path_browse::tab(false),
+                Operation::RunElevated => super::input::queue_selected_elevated(),
+                Operation::CloseWindow => super::input::close_selected_window(),
+                Operation::CopyPath => super::input::copy_selected_path(),
+                Operation::CopyBranch => super::input::copy_selected_branch(),
+                Operation::Reveal => super::input::reveal_selected_in_explorer(),
+                Operation::AddToFavorites => super::input::add_selected_to_favorites(),
+                Operation::SetAlias => super::alias_edit::begin(),
+                // `replaced_action` で処理済み
+                Operation::NewWindow
+                | Operation::ReuseWindow
+                | Operation::OpenInTerminal
+                | Operation::OpenInEditor => {}
+            }
+        }
     }
-    let editor = STATE.with(|state| state.borrow().index.editor_command.clone());
-    if let Some(action) = replaced_action(operation, &editor) {
-        super::input::queue_selected_as(action);
-        return;
-    }
-    match operation {
-        Operation::Run => super::input::queue_selected_as(target.action),
-        Operation::Browse => super::path_browse::tab(false),
-        Operation::RunElevated => super::input::queue_selected_elevated(),
-        Operation::CloseWindow => super::input::close_selected_window(),
-        Operation::CopyPath => super::input::copy_selected_path(),
-        Operation::CopyBranch => super::input::copy_selected_branch(),
-        Operation::Reveal => super::input::reveal_selected_in_explorer(),
-        Operation::AddToFavorites => super::input::add_selected_to_favorites(),
-        Operation::SetAlias => super::alias_edit::begin(),
-        // `replaced_action` で処理済み
-        Operation::NewWindow
-        | Operation::ReuseWindow
-        | Operation::OpenInTerminal
-        | Operation::OpenInEditor => {}
-    }
+    // 選択検証・実行が済んだ後で、操作一覧中に届いていた応答を反映する
+    replay_deferred_azure(deferred);
 }
 
 fn set_text(edit: HWND, text: &str) {

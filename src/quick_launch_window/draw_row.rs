@@ -153,10 +153,11 @@ pub(super) unsafe fn draw_list_item(draw: &DRAWITEMSTRUCT) {
         }
 
         draw_entry_icon(draw, &entry, badge, selected, dpi, fonts.name);
-        let text_right = draw_trailing_tags(draw, &entry, badge, selected, dpi, fonts.tag);
+        let text_left = draw.rcItem.left + scale(TEXT_LEFT, dpi);
+        let text_right =
+            draw_trailing_tags(draw, &entry, badge, selected, dpi, fonts.tag).max(text_left);
 
         SetBkMode(draw.hDC, TRANSPARENT);
-        let text_left = draw.rcItem.left + scale(TEXT_LEFT, dpi);
 
         if let Some(font) = fonts.name {
             let old = SelectObject(draw.hDC, font.into());
@@ -330,6 +331,22 @@ unsafe fn draw_entry_icon(
     }
 }
 
+const MAX_BRANCH_TAG_WIDTH: i32 = 180;
+const MIN_NAME_WIDTH: i32 = 160;
+const MIN_BRANCH_TAG_WIDTH: i32 = 24;
+
+/// ブランチタグの最大幅。候補名・アイコンの領域を確保しつつ上限で抑える (#313)。
+pub(super) fn max_branch_tag_width(row_left: i32, tag_right: i32, dpi: u32) -> i32 {
+    let available = tag_right
+        - (row_left + scale(TEXT_LEFT, dpi) + scale(MIN_NAME_WIDTH, dpi) + scale(12, dpi));
+    let capped = available.min(scale(MAX_BRANCH_TAG_WIDTH, dpi));
+    if capped < scale(MIN_BRANCH_TAG_WIDTH, dpi) {
+        0
+    } else {
+        capped
+    }
+}
+
 /// 行の右端に、種別タグと Git ブランチを
 /// 右から順に描き、名前・詳細テキストが使える右端の x 座標を返す。
 /// ブランチは旧描画では名前の後ろに `[main]` と連結していたが、
@@ -365,17 +382,22 @@ unsafe fn draw_trailing_tags(
                     text: BRANCH_TEXT,
                 }
             };
-            left = draw_tag_right_aligned(
-                draw.hDC,
-                branch,
-                left - scale(8, dpi),
-                draw.rcItem,
-                dpi,
-                font,
-                style,
-            );
+            let right = left - scale(8, dpi);
+            let max_width = max_branch_tag_width(draw.rcItem.left, right, dpi);
+            if max_width > 0 {
+                left = super::row_parts::draw_tag_right_aligned_capped(
+                    draw.hDC,
+                    branch,
+                    right,
+                    max_width,
+                    draw.rcItem,
+                    dpi,
+                    font,
+                    style,
+                );
+            }
         }
-        left - scale(12, dpi)
+        (left - scale(12, dpi)).max(draw.rcItem.left + scale(TEXT_LEFT, dpi))
     }
 }
 

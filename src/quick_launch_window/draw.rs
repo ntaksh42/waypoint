@@ -245,6 +245,35 @@ pub(super) unsafe fn draw_clock(hdc: HDC, search: RECT, dpi: u32, detail_font: O
     }
 }
 
+fn everything_flag_labels(flags: u32) -> Vec<&'static str> {
+    [
+        (crate::everything::MATCH_CASE, "Cc"),
+        (crate::everything::MATCH_WHOLE_WORD, "W"),
+        (crate::everything::REGEX, ".*"),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| flags & flag != 0)
+    .map(|(_, label)| label)
+    .collect()
+}
+
+fn everything_flag_pill_width(label: &str, dpi: u32) -> i32 {
+    scale(10, dpi) * 2 + scale(8, dpi) * label.chars().count() as i32
+}
+
+/// アクティブな Everything フラグピルが占める幅 (隙間込み)。
+/// `WM_SIZE` で入力欄の右端から差し引き、文字との重なりを防ぐ (#253)。
+pub(super) fn everything_flags_reserved_width(flags: u32, active: bool, dpi: u32) -> i32 {
+    if !active {
+        return 0;
+    }
+    let gap = scale(6, dpi);
+    everything_flag_labels(flags)
+        .into_iter()
+        .map(|label| everything_flag_pill_width(label, dpi) + gap)
+        .sum()
+}
+
 /// `f ` モードでアクティブな Everything 検索フラグを、モードバッジの
 /// 左側へ小さいピルとして並べて描く (Alt+C/W/R でトグルした状態の可視化)。
 pub(super) unsafe fn draw_everything_flag_badges(
@@ -254,15 +283,7 @@ pub(super) unsafe fn draw_everything_flag_badges(
     dpi: u32,
     detail_font: Option<HFONT>,
 ) {
-    let active: Vec<&str> = [
-        (crate::everything::MATCH_CASE, "Cc"),
-        (crate::everything::MATCH_WHOLE_WORD, "W"),
-        (crate::everything::REGEX, ".*"),
-    ]
-    .into_iter()
-    .filter(|(flag, _)| flags & flag != 0)
-    .map(|(_, label)| label)
-    .collect();
+    let active = everything_flag_labels(flags);
     if active.is_empty() {
         return;
     }
@@ -274,7 +295,7 @@ pub(super) unsafe fn draw_everything_flag_badges(
             search.right - scale(10, dpi) - (scale(BADGE_WIDTH, dpi) - scale(16, dpi));
         let mut right = badge_left_edge - gap;
         for label in active {
-            let width = scale(10, dpi) * 2 + scale(8, dpi) * label.chars().count() as i32;
+            let width = everything_flag_pill_width(label, dpi);
             let rect = RECT {
                 left: right - width,
                 top: search.top + (search.bottom - search.top - height) / 2,
@@ -318,6 +339,9 @@ pub(super) unsafe fn draw_everything_flag_badges(
 /// 実際には描画しない (`DT_CALCRECT`)。詳細行で breadcrumb (primary) の直後に
 /// path (secondary) を続けて描く開始 x 座標を決めるために使う。
 pub(super) unsafe fn measured_width(hdc: HDC, text: &str, bounds: &RECT) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     let mut calc_rect = *bounds;
     unsafe {
@@ -373,6 +397,19 @@ pub(super) unsafe fn draw_text_centered(hdc: HDC, text: &str, rect: &mut RECT) {
             &mut wide,
             rect,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+        );
+    }
+}
+
+/// 幅制限付きタグの文字を中央揃え + 末尾省略で描く (#313)。
+pub(super) unsafe fn draw_text_centered_ellipsis(hdc: HDC, text: &str, rect: &mut RECT) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        DrawTextW(
+            hdc,
+            &mut wide,
+            rect,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
     }
 }

@@ -113,6 +113,9 @@ unsafe fn draw_segment(hdc: HDC, text: &str, x: i32, width: i32, rect: &RECT, co
 
 /// 省略記号なしで `text` を描いたときの実幅を測る (`DT_CALCRECT`、実際には描画しない)。
 unsafe fn full_width(hdc: HDC, text: &str, rect: &RECT) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     let mut calc_rect = *rect;
     unsafe {

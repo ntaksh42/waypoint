@@ -381,3 +381,75 @@ fn calculation_prefix_list_action_menu_and_alias_list_work_in_the_window() {
 
     destroy_launcher(owner);
 }
+
+#[test]
+fn action_menu_and_alias_edit_clear_copy_feedback_and_alias_edit_cancels_async() {
+    let owner = make_launcher();
+    let folder = Entry {
+        name: "Alpha".into(),
+        breadcrumb: String::new(),
+        path: r"C:\Alpha".into(),
+        action: Action::OpenFolder(OpenMode::Reuse),
+        branch: None,
+        azure: None,
+    };
+    STATE.with(|state| {
+        state.borrow_mut().index.entries = vec![folder];
+    });
+    type_query("Alpha");
+
+    // Ctrl+K は copy_feedback を下げ、進行中の Azure 集約検索を退避して閉じるまで守る (#309, #310)
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.copy_feedback = true;
+        state.azure_work_items_active = true;
+        state.azure_work_item_reply_id = 42;
+        state.azure_live_combined = Some(super::super::azure_live::CombinedLiveSearch::new(2));
+    });
+    action_menu::begin();
+    let during_menu = STATE.with(|state| {
+        let state = state.borrow();
+        (
+            state.copy_feedback,
+            state.azure_work_items_active,
+            state.azure_live_combined.is_some(),
+        )
+    });
+    assert_eq!(during_menu, (false, false, false));
+
+    action_menu::close();
+    let after_menu = STATE.with(|state| {
+        let state = state.borrow();
+        (
+            state.azure_work_items_active,
+            state.azure_work_item_reply_id,
+            state.azure_live_combined.is_some(),
+        )
+    });
+    assert_eq!(after_menu, (true, 42, true));
+
+    // F2 は copy_feedback を下げ、非同期検索と Tab 保留を破棄する (#249, #310)
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.copy_feedback = true;
+        state.everything_active = true;
+        state.path_tab_pending = Some(r"C:\".into());
+        state.previous_query = Some("Alpha".into());
+    });
+    alias_edit::begin();
+    let during_alias = STATE.with(|state| {
+        let state = state.borrow();
+        (
+            state.copy_feedback,
+            state.everything_active,
+            state.azure_work_items_active,
+            state.azure_live_combined.is_some(),
+            state.path_tab_pending.is_some(),
+            state.previous_query.is_some(),
+        )
+    });
+    alias_edit::cancel();
+    destroy_launcher(owner);
+
+    assert_eq!(during_alias, (false, false, false, false, false, false));
+}

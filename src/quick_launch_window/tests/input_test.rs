@@ -152,6 +152,91 @@ fn only_path_launching_candidates_can_be_elevated() {
     assert!(!is_elevatable(&Action::OpenInEditor("code".into())));
     assert!(!is_elevatable(&Action::OpenSettings));
     assert!(!is_elevatable(&Action::OpenBookmarkEditor));
-    assert!(!is_elevatable(&Action::OpenHelp));
+    assert!(!is_elevatable(&Action::OpenWindowsSetting));
     assert!(!is_elevatable(&Action::WebSearch));
+}
+
+#[test]
+fn pgup_and_pgdn_landing_on_boundary_non_item_rows_return_nearest_item() {
+    use super::super::input::next_selectable_row;
+
+    let leading = [
+        RowKind::Header("Folders"),
+        RowKind::Item(0),
+        RowKind::Item(1),
+    ];
+    assert_eq!(next_selectable_row(&leading, 2, -10), Some(1));
+    assert_eq!(next_selectable_row(&leading, 1, -1), None);
+
+    let trailing = [RowKind::Item(0), RowKind::Item(1), RowKind::Message];
+    assert_eq!(next_selectable_row(&trailing, 0, 10), Some(1));
+    assert_eq!(next_selectable_row(&trailing, 1, 1), None);
+}
+
+#[test]
+fn word_start_before_clamps_cursor_past_end_of_text() {
+    let text = to_utf16("alpha beta");
+    assert_eq!(word_start_before(&text, 999), to_utf16("alpha ").len());
+}
+
+#[test]
+fn reveal_and_elevate_exclude_non_filesystem_and_shell_targets() {
+    use super::super::draw_footer::footer_hints;
+    use super::super::operations::{
+        is_elevatable_entry, is_revealable, is_shell_target, operations,
+    };
+    use crate::config::OpenMode;
+    use crate::quick_launch::{Action, Entry, Operation};
+
+    let make = |path: &str, action: Action| Entry {
+        name: "item".into(),
+        breadcrumb: String::new(),
+        path: path.into(),
+        action,
+        branch: None,
+        azure: None,
+    };
+
+    assert!(is_shell_target("shell:Downloads"));
+    assert!(is_shell_target("  SHELL:AppsFolder"));
+    assert!(!is_shell_target(r"C:\shell\app.exe"));
+
+    let shell_app = make("shell:Downloads", Action::LaunchApp);
+    assert!(!is_elevatable_entry(&shell_app));
+    assert!(!is_revealable(&shell_app));
+    let ops = operations(&shell_app, false);
+    assert!(!ops.iter().any(|(op, ..)| *op == Operation::RunElevated));
+    assert!(!ops.iter().any(|(op, ..)| *op == Operation::Reveal));
+    let hints = footer_hints(Some(&shell_app));
+    assert!(
+        !hints
+            .iter()
+            .any(|(_, label)| *label == "As admin" || *label == "Reveal")
+    );
+
+    let exe = make(r"C:\Windows\notepad.exe", Action::LaunchApp);
+    assert!(is_elevatable_entry(&exe));
+    assert!(is_revealable(&exe));
+
+    assert!(is_revealable(&make(
+        r"C:\work",
+        Action::OpenFolder(OpenMode::Reuse)
+    )));
+    assert!(!is_revealable(&make(
+        "https://example.com",
+        Action::OpenUrl("https://example.com".into())
+    )));
+    assert!(!is_revealable(&make(
+        "ms-settings:display",
+        Action::OpenWindowsSetting
+    )));
+    assert!(!is_revealable(&make(
+        "vscode-remote://ssh-remote+host/repo",
+        Action::OpenEditorWorkspace(
+            crate::editor_workspaces::Editor::Code,
+            "vscode-remote://ssh-remote+host/repo".into(),
+            false,
+        ),
+    )));
+    assert!(!is_revealable(&make("", Action::LaunchApp)));
 }

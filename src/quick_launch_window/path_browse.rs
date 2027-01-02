@@ -242,17 +242,29 @@ pub(super) fn on_tab() {
     tab(unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
 }
 
+pub(super) fn should_refresh_after_tab(planned: Option<&str>, shift: bool, pending: bool) -> bool {
+    planned.is_none() && !shift && !pending
+}
+
 pub(super) fn tab(shift: bool) {
     let Some(edit) = STATE.with(|state| state.borrow().edit) else {
         return;
     };
     let query = read_text(edit);
     if let Some(path) = normalize_path_input(&query) {
-        let text = STATE.with(|state| plan_path_tab(&mut state.borrow_mut(), &path, shift));
+        let (text, needs_refresh) = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let text = plan_path_tab(&mut state, &path, shift);
+            let needs_refresh =
+                should_refresh_after_tab(text.as_deref(), shift, state.path_tab_pending.is_some());
+            (text, needs_refresh)
+        });
         match text {
             Some(text) if text != query => set_query(edit, &text),
             // 文字列は変わらないが一覧は作り直す (巡回の開始・一覧表示)
             Some(_) => STATE.with(update_results),
+            // 列挙済みで 0 件だったときも "No subfolders" を表示させる (#251)
+            None if needs_refresh => STATE.with(update_results),
             None => {}
         }
         STATE.with(|state| ensure_list(state, &read_text(edit)));

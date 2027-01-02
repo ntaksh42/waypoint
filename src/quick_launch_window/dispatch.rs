@@ -80,7 +80,7 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             } else if is_list && notification == LBN_DBLCLK {
                 if super::action_menu::is_active() {
                     super::action_menu::run();
-                } else {
+                } else if !super::alias_edit::is_active() {
                     queue_selected();
                 }
             } else if is_list && notification == LBN_SELCHANGE {
@@ -94,28 +94,28 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             let height = ((lparam.0 as u32 >> 16) & 0xffff) as i32;
             // MoveWindow は WM_ERASEBKGND / WM_PAINT を同期送信して
             // window_proc を再入させる。借用を解放してから呼ぶ
-            let (edit, list, dpi) = STATE.with(|state| {
+            let (edit, list, dpi, everything_active, everything_flags) = STATE.with(|state| {
                 let state = state.borrow();
-                (state.edit, state.list, state.dpi)
+                (
+                    state.edit,
+                    state.list,
+                    state.dpi,
+                    state.everything_active,
+                    state.everything_flags,
+                )
             });
             let padding = scale(PADDING, dpi);
             let edit_height = scale(EDIT_HEIGHT, dpi);
-            let badge_width = scale(BADGE_WIDTH, dpi);
-            let icon_width = scale(SEARCH_ICON_WIDTH, dpi);
-            // 入力欄は 1 行の EDIT で、文字は上端から描かれる。16px の文字に
-            // 合わせた高さの箱を検索窓の縦中央に置いて、文字を中央に揃える
-            let input_height = scale(24, dpi);
             let footer = scale(FOOTER_GAP + FOOTER_HEIGHT, dpi);
             unsafe {
                 if let Some(edit) = edit {
-                    let _ = MoveWindow(
-                        edit,
-                        padding + icon_width,
-                        padding + (edit_height - input_height) / 2,
-                        width - padding * 2 - icon_width - badge_width - scale(8, dpi),
-                        input_height,
-                        true,
+                    let flags_width = super::draw::everything_flags_reserved_width(
+                        everything_flags,
+                        everything_active,
+                        dpi,
                     );
+                    let (x, y, edit_width, input_height) = edit_rect(width, dpi, flags_width);
+                    let _ = MoveWindow(edit, x, y, edit_width, input_height, true);
                 }
                 if let Some(list) = list {
                     let top = padding + edit_height + scale(6, dpi);
@@ -123,8 +123,8 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
                         list,
                         padding,
                         top,
-                        width - padding * 2,
-                        height - top - footer,
+                        (width - padding * 2).max(0),
+                        (height - top - footer).max(0),
                         true,
                     );
                 }
@@ -133,7 +133,7 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
                 // リスト下の隙間に残るので、リストより下を丸ごと描き直させる
                 let below_list = RECT {
                     left: 0,
-                    top: height - footer,
+                    top: (height - footer).max(0),
                     right: width,
                     bottom: height,
                 };
@@ -269,6 +269,63 @@ pub(super) fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(1)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// 入力欄の配置 (x, y, width, height) を計算する。
+/// アクティブな Everything フラグピル幅を差し引き、負にならないよう丸める (#253)。
+fn edit_rect(window_width: i32, dpi: u32, flags_width: i32) -> (i32, i32, i32, i32) {
+    let padding = scale(PADDING, dpi);
+    let edit_height = scale(EDIT_HEIGHT, dpi);
+    let badge_width = scale(BADGE_WIDTH, dpi);
+    let icon_width = scale(SEARCH_ICON_WIDTH, dpi);
+    // 入力欄は 1 行の EDIT で、文字は上端から描かれる。16px の文字に
+    // 合わせた高さの箱を検索窓の縦中央に置いて、文字を中央に揃える
+    let input_height = scale(24, dpi);
+    let width =
+        (window_width - padding * 2 - icon_width - badge_width - flags_width - scale(8, dpi))
+            .max(0);
+    (
+        padding + icon_width,
+        padding + (edit_height - input_height) / 2,
+        width,
+        input_height,
+    )
+}
+
+/// `everything_active` を更新し、フラグ表示幅の変更が必要なら再レイアウト先の窓を返す。
+pub(super) fn set_everything_active(state: &mut super::State, active: bool) -> Option<HWND> {
+    let changed = std::mem::replace(&mut state.everything_active, active) != active;
+    (changed && state.everything_flags != 0)
+        .then_some(state.window)
+        .flatten()
+}
+
+/// Everything フラグピルの表示変化に合わせて `EDIT` の幅を更新する (#253)。
+pub(super) fn layout_edit(window: HWND) {
+    let mut client = RECT::default();
+    unsafe {
+        if GetClientRect(window, &mut client).is_err() {
+            return;
+        }
+    }
+    let (edit, dpi, everything_active, everything_flags) = STATE.with(|state| {
+        let state = state.borrow();
+        (
+            state.edit,
+            state.dpi,
+            state.everything_active,
+            state.everything_flags,
+        )
+    });
+    let Some(edit) = edit else {
+        return;
+    };
+    let flags_width =
+        super::draw::everything_flags_reserved_width(everything_flags, everything_active, dpi);
+    let (x, y, width, height) = edit_rect(client.right - client.left, dpi, flags_width);
+    unsafe {
+        let _ = MoveWindow(edit, x, y, width, height, true);
     }
 }
 

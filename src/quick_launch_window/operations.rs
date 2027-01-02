@@ -15,6 +15,54 @@ const FAVORITE: MenuItem = (
     "Ctrl+Shift+Enter",
 );
 
+/// `shell:` で始まる仮想シェル項目か (実ファイル・実行ファイルを持たない)。
+pub(super) fn is_shell_target(path: &str) -> bool {
+    path.trim_start()
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:"))
+}
+
+/// 管理者権限で実行できる候補か (FR-9.8.4, #308)。
+pub(super) fn is_elevatable_entry(entry: &Entry) -> bool {
+    super::input::is_elevatable(&entry.action) && !is_shell_target(&entry.path)
+}
+
+/// エクスプローラーで場所を開ける (ファイルシステム上のパスを持つ) 候補か (#307, #308)。
+pub(super) fn is_revealable(entry: &Entry) -> bool {
+    if entry.path.is_empty() || is_shell_target(&entry.path) {
+        return false;
+    }
+    match &entry.action {
+        Action::OpenFolder(_)
+        | Action::OpenWithDefaultHandler
+        | Action::LaunchApp
+        | Action::OpenInTerminal
+        | Action::OpenInEditor(_)
+        | Action::OpenClaudeCode(_)
+        | Action::OpenCodex
+        | Action::ResumeAgentSession(..)
+        | Action::ReplaceQuery(_) => true,
+        Action::OpenEditorWorkspace(_, uri, _) => !uri.starts_with("vscode-remote://"),
+        Action::FocusWindow(_)
+        | Action::FocusAliasedWindow(_)
+        | Action::FocusBrowserTab(_)
+        | Action::OpenUrl(_)
+        | Action::CopyResult
+        | Action::MenuOperation(_)
+        | Action::AzureLiveWorkItemSearch { .. }
+        | Action::AzureLivePullRequestSearch { .. }
+        | Action::AzureLivePipelineSearch { .. }
+        | Action::AzureOptimize
+        | Action::OpenSettings
+        | Action::OpenBookmarkEditor
+        | Action::OpenHelp
+        | Action::OpenTabSetupGuide
+        | Action::WebSearch
+        | Action::OpenWindowsSetting
+        | Action::KillProcess(_) => false,
+    }
+}
+
 /// `entry` に使える操作を並べる順に返す。先頭は Enter と同じ操作。
 ///
 /// `can_browse` は `Tab` でフォルダの中へ潜れる入力か (プレフィックスや
@@ -25,6 +73,7 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
         .trim_end();
     let mut items = vec![(Operation::Run, verb, "Enter")];
     let has_path = !entry.path.is_empty();
+    let revealable = is_revealable(entry);
     match &entry.action {
         Action::OpenFolder(_) => {
             items.extend([
@@ -38,25 +87,29 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
             if can_browse && normalize_path_input(&entry.path).is_some() {
                 items.push((Operation::Browse, "Browse into", "Tab"));
             }
+            items.push(COPY_PATH);
+            if revealable {
+                items.push(REVEAL);
+            }
             items.extend([
-                COPY_PATH,
-                REVEAL,
                 (Operation::OpenInTerminal, "Open in PowerShell", ""),
                 (Operation::OpenInEditor, "Open in editor", ""),
                 FAVORITE,
             ]);
         }
         Action::LaunchApp | Action::OpenWithDefaultHandler => {
-            items.extend([
-                (
+            if is_elevatable_entry(entry) {
+                items.push((
                     Operation::RunElevated,
                     "Run as administrator",
                     "Ctrl+Alt+Enter",
-                ),
-                COPY_PATH,
-                REVEAL,
-                FAVORITE,
-            ]);
+                ));
+            }
+            items.push(COPY_PATH);
+            if revealable {
+                items.push(REVEAL);
+            }
+            items.push(FAVORITE);
         }
         Action::FocusWindow(_) | Action::FocusAliasedWindow(_) => {
             items.push((Operation::CloseWindow, "Close window", "Ctrl+W"));
@@ -81,7 +134,10 @@ pub(super) fn operations(entry: &Entry, can_browse: bool) -> Vec<MenuItem> {
         | Action::ReplaceQuery(_)
             if has_path =>
         {
-            items.extend([COPY_PATH, REVEAL]);
+            items.push(COPY_PATH);
+            if revealable {
+                items.push(REVEAL);
+            }
         }
         _ => {}
     }
