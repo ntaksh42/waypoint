@@ -149,17 +149,9 @@ impl Index {
         self.codex_folders_lower = codex_folders_lower;
     }
 
-    /// config 由来の候補 (`config_entries`) と、それを含む `entries` /
-    /// `windows` を組み直す。apps / bookmarks / history / azure* は保持する。
-    ///
-    /// Quick Launch からのお気に入り登録 (`Ctrl+Shift+Enter`、FR-9.7) のように
-    /// config だけが変わったときに使う。ここでフル `Index::build` を呼ぶと、
-    /// 変わっていないスタートメニューの再スキャン (実測で数十 ms) が
-    /// ユーザー操作のたびに UI スレッドで走る。
-    ///
-    /// UI スレッドから呼ばれるため `.git/HEAD` は読まない (ネットワークパスで
-    /// 固まる)。ブランチ名は直前の候補から引き継ぎ、新しく showBranch に
-    /// なった項目はバックグラウンド構築の完了 (`install_index`) で埋まる。
+    /// config 由来の候補 (`config_entries`) に Recent/Frequent Folders を足し、
+    /// `entries` / `windows` を組み直す。UI スレッドでは `.git/HEAD` を読まず、
+    /// ブランチ名は直前の候補から引き継ぐ (新規分はバックグラウンド構築で埋まる)。
     pub fn refresh_config_items(&mut self, config: &Config, dynamic: &Menus) {
         let known: std::collections::HashMap<&str, &str> = self
             .config_entries
@@ -181,6 +173,13 @@ impl Index {
         self.search_order = settings.into();
         self.list_sections = settings.list_sections.clone();
         self.azure_enabled = settings.azure_devops.enabled;
+        self.azure_shortcuts = super::azure_shortcut_entries(&settings.azure_devops);
+        self.azure_new = super::azure_new::entries(&settings.azure_devops);
+        if !self.azure_enabled {
+            self.azure.clear();
+            self.azure_work_items.clear();
+            self.azure_work_items_lower.clear();
+        }
         self.azure_recent = settings.include_azure_recent;
         self.web_search = settings
             .include_web_search

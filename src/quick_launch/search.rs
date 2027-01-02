@@ -173,10 +173,13 @@ impl Index {
         // 先頭に来たら、セッション名の入力へ進んだとみなし、確定候補 1 件の
         // 組み立てへ切り替える (`quick_launch_window::search` の `claude_code_entry`)。
         if let Some(rest) = query.strip_prefix(CLAUDE_CODE_PREFIX) {
-            // `<folder> ` で始まるか。打鍵ごとに全フォルダ分の format! を確保しない
+            // `<folder> ` で始まるか (Windows パスなので大小文字を無視、`claude_code_entry` と揃える)。
+            // 打鍵ごとに全フォルダ分の format! を確保しない。
             let session_name_started = self.claude_code_folders.iter().any(|entry| {
-                rest.strip_prefix(entry.path.as_str())
-                    .is_some_and(|tail| tail.starts_with(' '))
+                let path = entry.path.as_str();
+                rest.get(..path.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(path))
+                    && rest.as_bytes().get(path.len()) == Some(&b' ')
             });
             if session_name_started {
                 return Vec::new();
@@ -307,23 +310,30 @@ impl Index {
         if let Some((command, rest)) = azure_command(query) {
             return match command {
                 AzureCommand::New => super::azure_new::search(&self.azure_new, rest),
-                AzureCommand::All => completions
-                    .into_iter()
-                    .chain(super::azure_search::search(
-                        self.azure
-                            .iter()
-                            .map(|entry| (&entry.entry, &entry.lower))
-                            .chain(
-                                self.azure_work_items
-                                    .iter()
-                                    .zip(&self.azure_work_items_lower),
-                            ),
-                        rest,
-                        true,
-                        ranking,
-                    ))
-                    .collect(),
+                AzureCommand::All => {
+                    let cached = if self.azure_enabled {
+                        super::azure_search::search(
+                            self.azure
+                                .iter()
+                                .map(|entry| (&entry.entry, &entry.lower))
+                                .chain(
+                                    self.azure_work_items
+                                        .iter()
+                                        .zip(&self.azure_work_items_lower),
+                                ),
+                            rest,
+                            true,
+                            ranking,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    completions.into_iter().chain(cached).collect()
+                }
                 AzureCommand::PullRequests(filter) => {
+                    if !self.azure_enabled {
+                        return Vec::new();
+                    }
                     let (scope, rest) = super::split_repository_query(rest);
                     super::azure_search::search(
                         self.azure
@@ -349,15 +359,20 @@ impl Index {
                         ranking,
                     )
                 }
-                AzureCommand::Projects => super::azure_search::search(
-                    self.azure
-                        .iter()
-                        .filter(|entry| entry.kind == crate::azure_devops::Kind::Project)
-                        .map(|entry| (&entry.entry, &entry.lower)),
-                    rest,
-                    true,
-                    ranking,
-                ),
+                AzureCommand::Projects => {
+                    if !self.azure_enabled {
+                        return Vec::new();
+                    }
+                    super::azure_search::search(
+                        self.azure
+                            .iter()
+                            .filter(|entry| entry.kind == crate::azure_devops::Kind::Project)
+                            .map(|entry| (&entry.entry, &entry.lower)),
+                        rest,
+                        true,
+                        ranking,
+                    )
+                }
                 // Pipeline は永続キャッシュを持たない (Live 検索専用) ので、
                 // Work Item のライブ検索と同じく同期検索では何も返さない。
                 // 実際の検索は `quick_launch_window::search` が
@@ -428,6 +443,9 @@ impl Index {
         filter: super::WorkItemFilter,
         query: &str,
     ) -> Vec<&Entry> {
+        if !self.azure_enabled {
+            return Vec::new();
+        }
         super::azure_search::search(
             self.azure_work_items
                 .iter()

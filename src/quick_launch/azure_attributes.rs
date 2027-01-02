@@ -116,9 +116,20 @@ fn parse(query: &str) -> Option<Parsed<'_>> {
         } else {
             break;
         };
-        // Pipeline の属性は排他で、最後に書いたものが効く (`parse_pipeline_command`)
+        // 排他属性は最後に書いたものだけを残す (解析側の後勝ちと揃える)
         if is_pipeline {
             labels.clear();
+        } else if is_pull_request
+            && matches!(label.as_str(), "active" | "completed" | "abandoned" | "all")
+        {
+            labels.retain(|existing| {
+                !matches!(
+                    existing.as_str(),
+                    "active" | "completed" | "abandoned" | "all"
+                )
+            });
+        } else if !is_pull_request && matches!(label.as_str(), "open" | "closed") {
+            labels.retain(|existing| !matches!(existing.as_str(), "open" | "closed"));
         }
         if !labels.contains(&label) {
             labels.push(label);
@@ -231,6 +242,18 @@ mod tests {
         assert_eq!(
             azure_attribute_notice("az pipeline failed def").as_deref(),
             Some("Filters: [definition]")
+        );
+        assert_eq!(
+            azure_attribute_notice("az wit open closed").as_deref(),
+            Some("Filters: [closed]")
+        );
+        assert_eq!(
+            azure_attribute_notice("az wit mine closed open").as_deref(),
+            Some("Filters: [mine] [open]")
+        );
+        assert_eq!(
+            azure_attribute_notice("az pr mine active draft completed").as_deref(),
+            Some("Filters: [mine] [draft] [completed]")
         );
     }
 

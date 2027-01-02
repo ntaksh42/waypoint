@@ -215,6 +215,25 @@ fn everything_result_becomes_file_item_when_path_is_not_a_directory() {
 }
 
 #[test]
+fn shell_target_entry_converts_back_to_shell_item() {
+    let entry = Entry {
+        azure: None,
+        name: "This PC".into(),
+        breadcrumb: String::new(),
+        path: "shell:MyComputerFolder".into(),
+        action: Action::OpenWithDefaultHandler,
+        branch: None,
+    };
+    assert_eq!(
+        entry.to_item(),
+        Some(Item::Shell {
+            name: "This PC".into(),
+            target: "shell:MyComputerFolder".into(),
+        })
+    );
+}
+
+#[test]
 fn launch_app_entry_converts_to_file_item() {
     let entry = Entry {
         azure: None,

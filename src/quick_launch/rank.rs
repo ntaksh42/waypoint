@@ -138,6 +138,19 @@ pub(crate) fn search_entries<'a>(
         .collect()
 }
 
+/// 名前だけで照合する候補 (組み込みコマンド) や別名キーワードで照合する候補
+/// (Windows 設定) は、`Entry` 単体から `Index::search` と同じ検索キーを再構築
+/// できないため、差分絞り込みの対象外にする。
+fn uses_special_search_keys(entry: &Entry) -> bool {
+    matches!(
+        entry.action,
+        Action::OpenSettings
+            | Action::OpenHelp
+            | Action::OpenBookmarkEditor
+            | Action::OpenWindowsSetting
+    )
+}
+
 /// 前回の結果には元の索引順が無いので、同点の場合は索引から検索し直す。
 pub(crate) fn try_refine_entries<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
@@ -146,6 +159,10 @@ pub(crate) fn try_refine_entries<'a>(
     ranking: &Ranking,
     search_order: SearchOrder,
 ) -> Option<Vec<&'a Entry>> {
+    let entries: Vec<&'a Entry> = entries.into_iter().collect();
+    if entries.iter().any(|entry| uses_special_search_keys(entry)) {
+        return None;
+    }
     let ranked = rank_unindexed(entries, query, search_paths, ranking, search_order);
     if ranked.windows(2).any(|pair| (pair[0].0).0 == (pair[1].0).0) {
         return None;
@@ -402,9 +419,26 @@ pub(crate) fn dedup_by_path(entries: Vec<Entry>) -> Vec<Entry> {
             if entry.path.is_empty() {
                 return true;
             }
-            seen.insert(entry.path.to_lowercase())
+            seen.insert(path_dedup_key(&entry.path))
         })
         .collect()
+}
+
+/// ローカルパスの重複判定キー。区切り文字を `\` に揃え、ルート以外の末尾 `\` を落とす。
+/// URL (`://` を含むもの) は区切り文字を変えない。
+fn path_dedup_key(path: &str) -> String {
+    if path.contains("://") {
+        return path.to_lowercase();
+    }
+    let normalized = path.replace('/', "\\").to_lowercase();
+    let trimmed = normalized.trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.ends_with(':') && normalized.len() > 2 {
+        format!("{trimmed}\\")
+    } else if trimmed.is_empty() {
+        normalized
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ fn main() {
 
     unsafe {
         let mut message = windows::Win32::UI::WindowsAndMessaging::MSG::default();
-        while GetMessageW(&mut message, Some(HWND::default()), 0, 0).as_bool() {
+        while GetMessageW(&mut message, Some(HWND::default()), 0, 0).0 > 0 {
             let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&message);
             windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&message);
         }
@@ -73,26 +73,49 @@ fn create_window() -> windows::core::Result<HWND> {
     }
 }
 
+/// stdin から読み取った 1 フレーム。
+enum Frame {
+    Message(Vec<u8>),
+    /// `MAX_SNAPSHOT_BYTES` を超えたため読み捨てたフレーム。
+    TooLarge,
+}
+
+/// 読み捨てを許可するフレーム長の上限 (Chromium のブラウザ → host 上限と同じ 64 MiB)。
+/// これを超える値はストリーム破損とみなして終了する。
+const MAX_DRAIN_BYTES: usize = 64 * 1024 * 1024;
+
 fn forward_snapshots(window: HWND) {
     let mut input = io::stdin();
-    while let Ok(Some(message)) = read_message(&mut input) {
-        let forwarded = {
-            // 初回送信と再送を直列化し、古い一覧が新しい一覧の後に届かないようにする。
-            let mut last = LAST_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
-            let message = last.insert(message);
-            send_snapshot(window, message)
+    while let Ok(Some(frame)) = read_message(&mut input) {
+        let ack = match frame {
+            Frame::Message(message) => {
+                let forwarded = {
+                    // 初回送信と再送を直列化し、古い一覧が新しい一覧の後に届かないようにする。
+                    let mut last = LAST_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+                    let message = last.insert(message);
+                    send_snapshot(window, message)
+                };
+                serde_json::json!({
+                    "type": "ack",
+                    "connected": forwarded,
+                })
+            }
+            // 上限超過で終了するとブラウザが host を即座に再起動して同じ一覧を
+            // 送り直す無限ループになるため、読み捨ててエラー応答だけ返す。
+            Frame::TooLarge => serde_json::json!({
+                "type": "ack",
+                "connected": false,
+                "error": "snapshot_too_large",
+            }),
         };
-        let _ = write_message(&serde_json::json!({
-            "type": "ack",
-            "connected": forwarded,
-        }));
+        let _ = write_message(&ack);
     }
     unsafe {
         let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
 }
 
-fn read_message(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+fn read_message(input: &mut impl Read) -> io::Result<Option<Frame>> {
     let mut length = [0u8; 4];
     match input.read_exact(&mut length) {
         Ok(()) => {}
@@ -100,15 +123,23 @@ fn read_message(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
         Err(error) => return Err(error),
     }
     let length = u32::from_le_bytes(length) as usize;
-    if length > MAX_SNAPSHOT_BYTES {
+    if length > MAX_DRAIN_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "native message exceeds limit",
+            "native message exceeds drain limit",
         ));
+    }
+    if length > MAX_SNAPSHOT_BYTES {
+        let mut limited = input.take(length as u64);
+        let drained = io::copy(&mut limited, &mut io::sink())?;
+        if drained < length as u64 {
+            return Ok(None);
+        }
+        return Ok(Some(Frame::TooLarge));
     }
     let mut message = vec![0; length];
     input.read_exact(&mut message)?;
-    Ok(Some(message))
+    Ok(Some(Frame::Message(message)))
 }
 
 fn write_message(value: &serde_json::Value) -> io::Result<()> {
@@ -179,7 +210,7 @@ fn try_resend(
 extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
-    _wparam: WPARAM,
+    wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
@@ -202,7 +233,7 @@ extern "system" fn window_proc(
                 });
                 return LRESULT(1);
             }
-            DefWindowProcW(hwnd, message, WPARAM(0), lparam)
+            DefWindowProcW(hwnd, message, wparam, lparam)
         },
         RESEND_MESSAGE => {
             // 常駐部のメッセージループが回り始める前に届くことがあるので、
@@ -223,13 +254,42 @@ extern "system" fn window_proc(
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
-        _ => unsafe { DefWindowProcW(hwnd, message, WPARAM(0), lparam) },
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_frame_is_drained_and_keeps_following_frames_readable() {
+        let mut bytes = Vec::new();
+        let oversized_len = MAX_SNAPSHOT_BYTES + 1;
+        bytes.extend_from_slice(&(oversized_len as u32).to_le_bytes());
+        bytes.resize(bytes.len() + oversized_len, b'a');
+        let next = br#"{"type":"tabs"}"#;
+        bytes.extend_from_slice(&(next.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(next);
+
+        let mut cursor = io::Cursor::new(bytes);
+        assert!(matches!(
+            read_message(&mut cursor).unwrap(),
+            Some(Frame::TooLarge)
+        ));
+        match read_message(&mut cursor).unwrap() {
+            Some(Frame::Message(message)) => assert_eq!(message, next),
+            _ => panic!("expected following frame after draining oversized payload"),
+        }
+        assert!(read_message(&mut cursor).unwrap().is_none());
+    }
+
+    #[test]
+    fn frame_exceeding_drain_limit_errors_out() {
+        let length = (MAX_DRAIN_BYTES + 1) as u32;
+        let mut cursor = io::Cursor::new(length.to_le_bytes());
+        assert!(read_message(&mut cursor).is_err());
+    }
 
     #[test]
     fn resending_after_a_timeout_uses_the_newest_snapshot() {

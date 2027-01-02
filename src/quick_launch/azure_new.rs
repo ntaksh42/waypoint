@@ -12,9 +12,18 @@ pub(crate) struct CreationMenu {
     setup: Option<Entry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CreationKind {
+    WorkItem(String),
+    PullRequest,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct CreationType {
-    key: String,
+    kind: CreationKind,
+    /// `az new <query_key> ` で選択するためのキー。Work Item の型名が `"PR"` でも
+    /// Pull request (`"pr"`) と衝突しないように別キーにする。
+    query_key: String,
     choice: Entry,
     projects: Vec<CreationProject>,
 }
@@ -69,7 +78,7 @@ fn entries_with_types(
                     project,
                     Some(&name),
                 );
-                menu.add(
+                menu.add_work_item(
                     &name,
                     CreationProject {
                         scope: scope.clone(),
@@ -117,47 +126,62 @@ fn entries_with_types(
                 choice.path.clear();
                 choice.action = Action::ReplaceQuery(format!("az new pr {scope} "));
             }
-            menu.add(
-                "pr",
-                CreationProject {
-                    scope,
-                    choice,
-                    repositories,
-                },
-            );
+            menu.add_pull_request(CreationProject {
+                scope,
+                choice,
+                repositories,
+            });
         }
     }
     if menu.types.is_empty() {
         return setup_menu("Add projects and enable Work Items or PRs in Settings");
     }
-    menu.types.sort_by_key(|kind| match kind.key.as_str() {
-        "bug" => (0, String::new()),
-        "task" => (1, String::new()),
-        "user story" => (2, String::new()),
-        "pr" => (3, String::new()),
-        _ => (4, kind.key.clone()),
+    menu.types.sort_by_key(|kind| match &kind.kind {
+        CreationKind::WorkItem(key) if key == "bug" => (0, String::new()),
+        CreationKind::WorkItem(key) if key == "task" => (1, String::new()),
+        CreationKind::WorkItem(key) if key == "user story" => (2, String::new()),
+        CreationKind::PullRequest => (3, String::new()),
+        CreationKind::WorkItem(key) => (4, key.clone()),
     });
     menu
 }
 
 impl CreationMenu {
-    fn add(&mut self, name: &str, project: CreationProject) {
+    fn add_work_item(&mut self, name: &str, project: CreationProject) {
         let key = name.to_lowercase();
-        if let Some(kind) = self.types.iter_mut().find(|kind| kind.key == key) {
-            kind.projects.push(project);
+        let kind = CreationKind::WorkItem(key.clone());
+        let query_key = if key == "pr" { "type:pr".into() } else { key };
+        self.add(kind, query_key, name, project);
+    }
+
+    fn add_pull_request(&mut self, project: CreationProject) {
+        self.add(
+            CreationKind::PullRequest,
+            "pr".into(),
+            "Pull request",
+            project,
+        );
+    }
+
+    fn add(
+        &mut self,
+        kind: CreationKind,
+        query_key: String,
+        label: &str,
+        project: CreationProject,
+    ) {
+        if let Some(existing) = self.types.iter_mut().find(|item| item.kind == kind) {
+            existing.projects.push(project);
             return;
         }
         let mut choice = project.choice.clone();
-        choice.name = if key == "pr" {
-            "Pull request".into()
-        } else {
-            name.into()
-        };
+        choice.name = label.into();
         choice.breadcrumb = "Choose a project".into();
         choice.path.clear();
-        choice.action = Action::ReplaceQuery(format!("az new {key} "));
+        choice.action = Action::ReplaceQuery(format!("az new {query_key} "));
         self.types.push(CreationType {
-            key,
+            kind,
+            query_key,
             choice,
             projects: vec![project],
         });
@@ -224,16 +248,16 @@ pub(super) fn search<'a>(menu: &'a CreationMenu, query: &str) -> Vec<&'a Entry> 
     let selected = menu
         .types
         .iter()
-        .filter_map(|kind| {
-            after(&query, &kind.key)
+        .filter_map(|item| {
+            after(&query, &item.query_key)
                 .or_else(|| {
-                    (kind.key == "user story")
+                    matches!(&item.kind, CreationKind::WorkItem(key) if key == "user story")
                         .then(|| after(&query, "story"))
                         .flatten()
                 })
-                .map(|rest| (kind, rest))
+                .map(|rest| (item, rest))
         })
-        .max_by_key(|(kind, _)| kind.key.len());
+        .max_by_key(|(item, _)| item.query_key.len());
     let Some((kind, rest)) = selected else {
         return menu
             .types
@@ -242,7 +266,7 @@ pub(super) fn search<'a>(menu: &'a CreationMenu, query: &str) -> Vec<&'a Entry> 
             .map(|kind| &kind.choice)
             .collect();
     };
-    if kind.key == "pr"
+    if kind.kind == CreationKind::PullRequest
         && let Some((project, rest)) = kind
             .projects
             .iter()
@@ -414,6 +438,30 @@ mod tests {
         assert_eq!(
             search(&entries_with_types(&settings, |_, _| Vec::new()), "")[0].action,
             Action::OpenSettings
+        );
+    }
+
+    #[test]
+    fn custom_work_item_type_named_pr_does_not_collide_with_pull_request_menu() {
+        let menu = entries_with_types(&settings(), |_, _| vec!["PR".into()]);
+        let types = search(&menu, "");
+        assert_eq!(
+            types
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Pull request", "PR"]
+        );
+        // `az new pr` は常に Pull request の Project 選択へ進む
+        let pr_projects = search(&menu, "pr");
+        assert_eq!(pr_projects.len(), 2);
+        assert!(matches!(pr_projects[0].action, Action::ReplaceQuery(_)));
+        // カスタムの PR 型は別キーで Work Item 作成 URL へ進む
+        let wi_projects = search(&menu, next_query(types[1]));
+        assert_eq!(wi_projects.len(), 2);
+        assert_eq!(
+            wi_projects[0].path,
+            "https://dev.azure.com/org/High%20priority/_workitems/create/PR"
         );
     }
 

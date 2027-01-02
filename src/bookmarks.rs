@@ -150,12 +150,16 @@ fn parse_bookmarks(text: &str) -> serde_json::Result<Vec<Bookmark>> {
                 levels.pop();
                 continue;
             };
-            let Node {
+            // 壊れた個別ノード (name / type 欠損や null) でブラウザ全体のブックマークを落とさない
+            let Ok(Node {
                 name,
                 kind,
                 url,
                 children,
-            } = serde_json::from_str(child.get())?;
+            }) = serde_json::from_str(child.get())
+            else {
+                continue;
+            };
             let folder = *visible && kind == "folder";
             if folder && !children.is_empty() {
                 parents.push(name);
@@ -213,6 +217,38 @@ mod tests {
         ]);
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0].name, "A");
+    }
+
+    #[test]
+    fn skips_malformed_bookmark_nodes_without_dropping_siblings() {
+        let bookmarks = parse_bookmarks(
+            r#"{
+                "roots": {
+                    "bookmark_bar": {
+                        "name": "Bookmarks bar",
+                        "type": "folder",
+                        "children": [
+                            { "name": null, "type": "url", "url": "https://bad.example/" },
+                            { "type": "url", "url": "https://missing-name.example/" },
+                            { "name": "Missing type", "url": "https://missing-type.example/" },
+                            { "name": "Valid", "type": "url", "url": "https://valid.example/" }
+                        ]
+                    },
+                    "other": { "name": "Other", "type": "folder", "children": [] },
+                    "synced": { "name": "Synced", "type": "folder", "children": [] }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            bookmarks,
+            vec![Bookmark {
+                name: "Valid".into(),
+                url: "https://valid.example/".into(),
+                breadcrumb: String::new(),
+            }]
+        );
     }
 
     #[test]

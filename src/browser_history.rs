@@ -129,7 +129,9 @@ pub fn read_connection(
     let mut statement = connection.prepare(
         "SELECT title, url, last_visit_time
          FROM urls
-         WHERE url LIKE 'http%'
+         WHERE (url LIKE 'http://%' OR url LIKE 'https://%')
+           AND url IS NOT NULL
+           AND last_visit_time IS NOT NULL
          ORDER BY last_visit_time DESC
          LIMIT ?1",
     )?;
@@ -149,7 +151,8 @@ pub fn read_connection(
             },
         ))
     })?;
-    rows.collect()
+    // 1 行の型崩れ・欠損で残りの履歴すべてを落とさない
+    Ok(rows.filter_map(Result::ok).collect())
 }
 
 fn profile_paths() -> Vec<Profile> {
@@ -174,6 +177,25 @@ fn profile_paths() -> Vec<Profile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_non_http_null_and_malformed_history_rows() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE urls (title TEXT, url TEXT, last_visit_time);
+                 INSERT INTO urls VALUES ('Bad scheme', 'httpfoo://example.com', 10);
+                 INSERT INTO urls VALUES ('Null url', NULL, 9);
+                 INSERT INTO urls VALUES ('Null time', 'https://example.com/null', NULL);
+                 INSERT INTO urls VALUES ('Bad time', 'https://example.com/badtime', 'not-an-int');
+                 INSERT INTO urls VALUES ('Good', 'https://example.com/good', 1);",
+            )
+            .unwrap();
+
+        let visits = read_connection(&connection, "Chrome").unwrap();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].1.url, "https://example.com/good");
+    }
 
     #[test]
     fn missing_history_title_falls_back_to_the_url_and_keeps_the_other_rows() {

@@ -14,7 +14,10 @@ pub(crate) fn repository_token(project: &AzureDevOpsProject, repository: &str) -
 
 /// `repo:<org>/<project>/<repo>` の形のトークンなら範囲 (`repo:` の後ろ) を返す。
 pub(super) fn repository_scope(token: &str) -> Option<&str> {
-    let scope = token.strip_prefix("repo:")?;
+    let (prefix, scope) = token.split_at_checked(5)?;
+    if !prefix.eq_ignore_ascii_case("repo:") {
+        return None;
+    }
     let parts: Vec<_> = scope.split('/').collect();
     (parts.len() == 3 && parts.iter().all(|part| !part.is_empty())).then_some(scope)
 }
@@ -45,7 +48,12 @@ pub(crate) fn repository_matches_project(scope: &str, project: &AzureDevOpsProje
 }
 
 pub(crate) fn repository_matches_url(scope: &str, url: &str) -> bool {
-    let Some(path) = url.strip_prefix("https://dev.azure.com/") else {
+    const PREFIX: &str = "https://dev.azure.com/";
+    let Some(path) = url
+        .get(..PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+        .map(|_| &url[PREFIX.len()..])
+    else {
         return false;
     };
     let mut expected = scope.split('/');
@@ -101,6 +109,17 @@ mod tests {
         assert!(!repository_matches_url(
             scope,
             "https://dev.azure.com/org/Project%20Name/_git/app/pullrequest/1"
+        ));
+    }
+
+    #[test]
+    fn repo_prefix_and_azure_host_match_case_insensitively() {
+        let (scope, term) = split_repository_query("REPO:Org/Proj/Repo fix");
+        assert_eq!(scope, Some("Org/Proj/Repo"));
+        assert_eq!(term, "fix");
+        assert!(repository_matches_url(
+            "org/proj/repo",
+            "HTTPS://DEV.AZURE.COM/Org/Proj/_git/Repo/pullrequest/12"
         ));
     }
 }

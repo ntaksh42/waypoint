@@ -77,6 +77,35 @@ fn refining_the_previous_results_uses_the_picks() {
     assert_eq!(names(refined.unwrap()), ["Docker", "docs"]);
 }
 
+#[test]
+fn try_refine_entries_skips_name_only_and_windows_setting_sources() {
+    for action in [
+        Action::OpenBookmarkEditor,
+        Action::OpenSettings,
+        Action::OpenHelp,
+        Action::OpenWindowsSetting,
+    ] {
+        let entry = Entry {
+            azure: None,
+            name: "Edit Bookmarks".into(),
+            breadcrumb: "Edit Edge bookmarks".into(),
+            path: String::new(),
+            action,
+            branch: None,
+        };
+        assert!(
+            try_refine_entries(
+                &[entry],
+                "edge",
+                false,
+                &Ranking::default(),
+                SearchOrder::BestMatchFirst,
+            )
+            .is_none()
+        );
+    }
+}
+
 /// 設定ページの検索キーはパスを持たない。履歴はパスで引けること。
 #[test]
 fn picks_reorder_windows_settings() {

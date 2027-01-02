@@ -172,6 +172,12 @@ mod tests {
     }
 
     #[test]
+    fn mutually_exclusive_states_use_the_last_value() {
+        assert_eq!(filter(&["open", "closed"]).state, WorkItemState::Closed);
+        assert_eq!(filter(&["closed", "open"]).state, WorkItemState::Open);
+    }
+
+    #[test]
     fn unknown_tokens_are_not_attributes() {
         let mut filter = WorkItemFilter::default();
         assert!(!filter.apply("live"));

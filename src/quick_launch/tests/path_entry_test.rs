@@ -41,6 +41,24 @@ fn rejects_non_paths() {
 }
 
 #[test]
+fn rejects_device_prefixes_and_unbalanced_or_embedded_quotes() {
+    for query in [
+        r"\\?\C:\Windows",
+        r"\\.\pipe\foo",
+        r"\\?",
+        r"\\.",
+        "//?/C:/Windows",
+        r#""C:\Program Files"#,
+        r#"C:\Program Files""#,
+        r#""C:\a" "C:\b""#,
+        r#"C:\a"b"#,
+        r#"""C:\a"""#,
+    ] {
+        assert!(normalize_path_input(query).is_none(), "{query}");
+    }
+}
+
+#[test]
 fn path_entry_names_last_segment() {
     let entry = path_entry(r"C:\Users\me\").unwrap();
     assert_eq!(entry.name, "me");
@@ -48,6 +66,9 @@ fn path_entry_names_last_segment() {
     assert_eq!(entry.breadcrumb, "Path");
     assert!(matches!(entry.action, Action::OpenFolder(_)));
     assert_eq!(path_entry(r"C:\").unwrap().name, r"C:\");
+    assert_eq!(path_entry(r"\\server").unwrap().name, r"\\server");
+    assert_eq!(path_entry(r"\\server\").unwrap().name, r"\\server\");
+    assert_eq!(path_entry(r"\\server\share").unwrap().name, "share");
 }
 
 #[test]
@@ -65,6 +86,7 @@ fn parent_path_stops_at_roots() {
     );
     assert_eq!(parent_path(r"\\srv\share\"), None);
     assert_eq!(parent_path(r"\\srv\share"), None);
+    assert_eq!(parent_path(r"\\server\\a"), None);
     assert_eq!(parent_path(r"\\srv"), None);
 }
 

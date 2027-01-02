@@ -2,7 +2,12 @@
 
 use super::super::azure::{AzureCommand, PipelineFilter, PullRequestFilter};
 use super::super::*;
-use super::fixture::index;
+
+fn index() -> Index {
+    let mut index = super::fixture::index();
+    index.azure_enabled = true;
+    index
+}
 
 #[test]
 fn azure_pr_status_command_filters_cached_pull_requests() {

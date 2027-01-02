@@ -525,3 +525,28 @@ fn same_path_from_config_and_recent_and_frequent_folds_into_one() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].breadcrumb, ""); // config.items 直下 = breadcrumb なし
 }
+
+#[test]
+fn dedup_by_path_normalizes_slashes_and_trailing_backslashes() {
+    let folder = |name: &str, path: &str| Entry {
+        azure: None,
+        name: name.into(),
+        breadcrumb: String::new(),
+        path: path.into(),
+        action: Action::OpenFolder(OpenMode::NewWindow),
+        branch: None,
+    };
+    let deduped = rank::dedup_by_path(vec![
+        folder("First", r"E:\waypoint\docs"),
+        folder("Slash", "E:/waypoint/docs/"),
+        folder("Root1", r"C:\"),
+        folder("Root2", "C:/"),
+        folder("DriveOnly", "C:"),
+        folder("Unc1", r"\\server\share\"),
+        folder("Unc2", r"//server/share"),
+    ]);
+    assert_eq!(
+        deduped.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ["First", "Root1", "DriveOnly", "Unc1"]
+    );
+}

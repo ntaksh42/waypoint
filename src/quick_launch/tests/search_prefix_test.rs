@@ -92,6 +92,12 @@ fn claude_code_command_rejects_a_folder_not_selected_from_the_index() {
             .claude_code_entry(r"cc E:\waypoint\docs review42")
             .is_some()
     );
+    assert!(
+        index
+            .claude_code_entry(r"cc e:\waypoint\docs review42")
+            .is_some()
+    );
+    assert!(index.search(r"cc e:\waypoint\docs review42").is_empty());
 }
 
 #[test]

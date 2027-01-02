@@ -263,6 +263,17 @@ impl Entry {
                 icon: None,
                 show_branch: false,
             }),
+            Action::OpenWithDefaultHandler
+                if self
+                    .path
+                    .get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")) =>
+            {
+                Some(Item::Shell {
+                    name: self.name.clone(),
+                    target: self.path.clone(),
+                })
+            }
             Action::OpenWithDefaultHandler if std::path::Path::new(&self.path).is_dir() => {
                 Some(Item::Folder {
                     name: self.name.clone(),
