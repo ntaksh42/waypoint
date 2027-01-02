@@ -172,3 +172,80 @@ fn activating_window_with_modal_dialog_focuses_dialog() {
         assert_eq!(active, dialog, "modal dialog did not receive activation");
     }
 }
+
+#[test]
+fn escape_wt_arg_escapes_semicolons() {
+    assert_eq!(
+        super::launch::escape_wt_arg(r"C:\a;new-tab;b"),
+        r"C:\a\;new-tab\;b"
+    );
+    assert_eq!(super::launch::escape_wt_arg(r"C:\plain"), r"C:\plain");
+}
+
+#[test]
+fn wt_command_escapes_semicolons_in_all_arguments() {
+    let cmd = super::launch::wt_command(
+        r"C:\dir;split",
+        std::path::Path::new(r"C:\pwsh;7\pwsh.exe"),
+        Some("& echo 'a;b'"),
+    );
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        vec![
+            "-d",
+            r"C:\dir\;split",
+            r"C:\pwsh\;7\pwsh.exe",
+            "-NoExit",
+            "-Command",
+            r"& echo 'a\;b'",
+        ]
+    );
+}
+
+#[test]
+fn open_terminal_rejects_a_regular_file() {
+    let file = std::env::temp_dir().join("waypoint_open_terminal_file.txt");
+    std::fs::write(&file, "").unwrap();
+    let err = super::open_terminal(file.to_str().unwrap()).unwrap_err();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn batch_editor_local_shim_with_metacharacters_is_passed_literally() {
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let base = std::env::temp_dir().join(format!("waypoint_local_shim_{id:x}"));
+    let folder = base.join("a&b");
+    std::fs::create_dir_all(&folder).unwrap();
+    let shim = base.join("editor %OS% & ^1.cmd");
+    let report = base.join("report.txt");
+    std::fs::write(
+        &shim,
+        format!(
+            "@echo off\r\necho %~1> \"{}\"\r\ncd >> \"{}\"\r\n",
+            report.display(),
+            report.display()
+        ),
+    )
+    .unwrap();
+
+    let output = super::launch::batch_editor(&shim, folder.to_str().unwrap())
+        .output()
+        .unwrap();
+    let text = std::fs::read_to_string(&report).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&base);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("."));
+    assert_eq!(lines.next(), Some(folder.to_str().unwrap()));
+    assert_eq!(lines.next(), None, "余計なコマンドが実行された: {text}");
+}

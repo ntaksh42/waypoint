@@ -54,9 +54,9 @@ fn build_settings_app() {
     if !project.exists() {
         return;
     }
-    println!("cargo:rerun-if-changed=clients/settings");
+    watch_source_files(&manifest_dir.join("clients").join("settings"));
     // 設定画面が参照するお気に入り編集のライブラリ (FR-6.16)
-    println!("cargo:rerun-if-changed=clients/bookmarks");
+    watch_source_files(&manifest_dir.join("clients").join("bookmarks"));
 
     // OUT_DIR は `<target>/<profile>/build/<pkg>-<hash>/out`。
     // 3 つ上がると exe が置かれるディレクトリになる。
@@ -94,7 +94,7 @@ fn build_settings_app() {
     } else {
         std::process::Command::new("dotnet")
             .args(["build", project.to_str().unwrap_or_default()])
-            .args(["-c", configuration])
+            .args(["-c", configuration, "-p:SelfContained=false"])
             .args(["-o", exe_dir.to_str().unwrap_or_default()])
             .status()
     };
@@ -109,5 +109,25 @@ fn build_settings_app() {
             "cargo:warning=dotnet を実行できませんでした ({error})。\
              設定画面は別途 `dotnet build clients\\settings\\Waypoint.Settings.csproj` が必要です"
         ),
+    }
+}
+
+/// `bin` / `obj` を除いた配下のソースファイルだけを `rerun-if-changed` に登録する。
+/// ディレクトリごと監視すると、`dotnet build` 自身の出力更新で再ビルドが誘発される。
+fn watch_source_files(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case("bin") || name.eq_ignore_ascii_case("obj") {
+                continue;
+            }
+            watch_source_files(&path);
+        } else {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
     }
 }

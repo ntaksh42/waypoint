@@ -48,6 +48,15 @@ fn rejects_empty_and_garbage() {
 }
 
 #[test]
+fn rejects_modifierless_non_function_keys() {
+    assert!(parse_hotkey("A").is_none());
+    assert!(parse_hotkey("1").is_none());
+    assert!(parse_hotkey("Space").is_none());
+    assert!(parse_hotkey("F1").is_some());
+    assert!(parse_hotkey("F24").is_some());
+}
+
+#[test]
 fn rejects_multiple_primary_keys() {
     assert!(parse_hotkey("Ctrl+A+B").is_none());
 }
@@ -71,7 +80,7 @@ fn format_round_trips_through_parse() {
 
 #[test]
 fn format_orders_modifiers_consistently() {
-    let (_, vk) = parse_hotkey("A").unwrap();
+    let (_, vk) = parse_hotkey("Ctrl+A").unwrap();
     let all = MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_SHIFT;
     assert_eq!(
         format_hotkey(all, vk).as_deref(),

@@ -6,7 +6,10 @@
   <style>
     body { background: #171717; color: #f2f2f2; font: 16px/1.6 "Yu Gothic UI", sans-serif; margin: 48px auto; max-width: 760px; }
     h1 { margin-bottom: 8px; }
-    a { background: #276bb5; border-radius: 6px; color: white; display: inline-block; margin: 4px 8px 16px 0; padding: 8px 14px; text-decoration: none; }
+    .url-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+    .url-row code { flex: 1; margin: 0; }
+    button { background: #276bb5; border: 0; border-radius: 6px; color: white; cursor: pointer; font: inherit; padding: 8px 14px; white-space: nowrap; }
+    button:hover { background: #317fd4; }
     code { background: #292929; border-radius: 4px; display: block; overflow-wrap: anywhere; padding: 10px; }
     .note { color: #b8c7d9; }
   </style>
@@ -16,8 +19,15 @@
   <p>使うブラウザごとに、以下の操作は最初の一度だけ必要です。</p>
 
   <h2>1. 拡張機能の管理画面を開く</h2>
-  <a href="edge://extensions">Edge の拡張機能を開く</a>
-  <a href="chrome://extensions">Chrome の拡張機能を開く</a>
+  <p class="note">ブラウザの制限によりリンクからは開けないため、URL をコピーしてアドレスバーに貼り付けてください。</p>
+  <div class="url-row">
+    <code id="edge-url">edge://extensions</code>
+    <button type="button" data-copy="edge-url">Edge 用をコピー</button>
+  </div>
+  <div class="url-row">
+    <code id="chrome-url">chrome://extensions</code>
+    <button type="button" data-copy="chrome-url">Chrome 用をコピー</button>
+  </div>
 
   <h2>2. 拡張を読み込む</h2>
   <ol>
@@ -36,9 +46,34 @@
   <p class="note">以前に拡張を読み込んでいた場合は、Waypoint を更新した後に <code>edge://extensions</code> で拡張の「再読み込み」を押してください。お気に入りの権限が加わります。</p>
 
   <script>
-    const current = decodeURIComponent(location.pathname).replace(/^\/([A-Za-z]:)/, "$1");
+    let decodedPath = location.pathname;
+    try {
+      decodedPath = decodeURIComponent(location.pathname);
+    } catch {
+      // パスに未エンコードの % が含まれても処理を止めない
+    }
+    const current = decodedPath.replace(/^\/([A-Za-z]:)/, "$1");
     const directory = current.replace(/[/\\]setup\.html$/, "").replaceAll("/", "\\");
     document.querySelector("#extension-path").textContent = `${directory}\\extension`;
+
+    for (const button of document.querySelectorAll("button[data-copy]")) {
+      button.addEventListener("click", async () => {
+        const text = document.getElementById(button.dataset.copy).textContent;
+        const original = button.textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          button.textContent = "コピー済み";
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById(button.dataset.copy));
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          button.textContent = "選択しました";
+        }
+        setTimeout(() => { button.textContent = original; }, 1500);
+      });
+    }
   </script>
 </body>
 </html>

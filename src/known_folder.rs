@@ -4,9 +4,8 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Favorites,
     FOLDERID_LocalAppData, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
-    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_Public, FOLDERID_RecycleBinFolder,
-    FOLDERID_RoamingAppData, FOLDERID_Videos, FOLDERID_Windows, KNOWN_FOLDER_FLAG,
-    SHGetKnownFolderPath,
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_Public, FOLDERID_RoamingAppData,
+    FOLDERID_Videos, FOLDERID_Windows, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
 };
 use windows::core::GUID;
 
@@ -26,7 +25,6 @@ pub const NAMES: &[&str] = &[
     "ProgramData",
     "ProgramFiles",
     "Windows",
-    "RecycleBin",
 ];
 
 fn guid_for(name: &str) -> Option<GUID> {
@@ -46,7 +44,6 @@ fn guid_for(name: &str) -> Option<GUID> {
         "programdata" => FOLDERID_ProgramData,
         "programfiles" => FOLDERID_ProgramFiles,
         "windows" => FOLDERID_Windows,
-        "recyclebin" => FOLDERID_RecycleBinFolder,
         _ => return None,
     };
     Some(g)

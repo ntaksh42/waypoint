@@ -14,19 +14,15 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 /// 自前で解決してから渡す。`wt.exe` または `pwsh.exe` が見つからない場合は
 /// Windows 標準の `powershell.exe` (5.1) にフォールバックする。
 pub fn open_terminal(path: &str) -> std::io::Result<()> {
-    if !Path::new(path).exists() {
+    if !Path::new(path).is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("path not found: {path}"),
+            format!("folder not found: {path}"),
         ));
     }
 
     if let Some(pwsh) = find_pwsh()
-        && std::process::Command::new("wt.exe")
-            .args(["-d", path])
-            .arg(&pwsh)
-            .spawn()
-            .is_ok()
+        && wt_command(path, &pwsh, None).spawn().is_ok()
     {
         return Ok(());
     }
@@ -60,8 +56,11 @@ pub fn open_editor(command: &str, path: &str) -> std::io::Result<()> {
         .map(|_| ())
 }
 
-fn batch_editor(program: &Path, path: &str) -> std::process::Command {
+pub(super) fn batch_editor(program: &Path, path: &str) -> std::process::Command {
     let mut command = std::process::Command::new("cmd.exe");
+    command
+        .args(["/d", "/v:off", "/s", "/c"])
+        .env("WAYPOINT_EDITOR_SHIM", program);
     if matches!(
         Path::new(path).components().next(),
         Some(Component::Prefix(prefix))
@@ -70,14 +69,15 @@ fn batch_editor(program: &Path, path: &str) -> std::process::Command {
         // cmd.exe の作業ディレクトリには UNC を使えない。引用符で囲んだ
         // 環境変数を一度だけ展開し、共有先のパスをそのままラッパーへ渡す。
         command
-            .args(["/d", "/v:off", "/s", "/c"])
             .raw_arg(r#"""%WAYPOINT_EDITOR_SHIM%" "%WAYPOINT_EDITOR_FOLDER%"""#)
-            .env("WAYPOINT_EDITOR_SHIM", program)
             // 末尾の区切り文字が exe へ転送されるときに閉じ引用符を消さないようにする。
             .env("WAYPOINT_EDITOR_FOLDER", path.trim_end_matches(['\\', '/']));
     } else {
-        // ローカルのフォルダ名を解釈させないよう、作業ディレクトリで渡す。
-        command.arg("/c").arg(program).arg(".").current_dir(path);
+        // ローカルのフォルダ名もシムのパスも解釈させないよう、フォルダは
+        // 作業ディレクトリ、シムは環境変数で一度だけ展開して渡す。
+        command
+            .raw_arg(r#"""%WAYPOINT_EDITOR_SHIM%" .""#)
+            .current_dir(path);
     }
     // ラッパーが呼ぶコマンドを作業ディレクトリから拾わせない。
     command
@@ -129,12 +129,7 @@ pub fn resume_agent_session(
 /// 実行する。見つからなければ Windows 標準の `powershell.exe` (5.1) で開く。
 fn run_in_terminal(path: &str, command: &str) -> std::io::Result<()> {
     if let Some(pwsh) = find_pwsh()
-        && std::process::Command::new("wt.exe")
-            .args(["-d", path])
-            .arg(&pwsh)
-            .args(["-NoExit", "-Command", command])
-            .spawn()
-            .is_ok()
+        && wt_command(path, &pwsh, Some(command)).spawn().is_ok()
     {
         return Ok(());
     }
@@ -183,12 +178,7 @@ pub fn open_codex(path: &str) -> std::io::Result<()> {
     let command = format!("& '{}'", escape_single_quoted(&codex));
 
     if let Some(pwsh) = find_pwsh()
-        && std::process::Command::new("wt.exe")
-            .args(["-d", path])
-            .arg(&pwsh)
-            .args(["-NoExit", "-Command", &command])
-            .spawn()
-            .is_ok()
+        && wt_command(path, &pwsh, Some(&command)).spawn().is_ok()
     {
         return Ok(());
     }
@@ -196,6 +186,23 @@ pub fn open_codex(path: &str) -> std::io::Result<()> {
     powershell_fallback(path, Some(&command))
         .spawn()
         .map(|_| ())
+}
+
+/// `wt.exe` は `;` をサブコマンド区切りとして解釈するため、`\;` に退避する。
+pub(super) fn escape_wt_arg(value: &str) -> String {
+    value.replace(';', r"\;")
+}
+
+/// `wt.exe` に渡す起動コマンドを組み立てる。
+pub(super) fn wt_command(path: &str, pwsh: &Path, command: Option<&str>) -> std::process::Command {
+    let mut process = std::process::Command::new("wt.exe");
+    process
+        .args(["-d", &escape_wt_arg(path)])
+        .arg(escape_wt_arg(&pwsh.to_string_lossy()));
+    if let Some(command) = command {
+        process.args(["-NoExit", "-Command", &escape_wt_arg(command)]);
+    }
+    process
 }
 
 /// PowerShell の単一引用符文字列へ埋め込む値をエスケープする。

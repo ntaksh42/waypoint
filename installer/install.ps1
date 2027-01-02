@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   GitHub Releases から waypoint の最新 MSI を取得してインストールする。
 
@@ -38,7 +38,7 @@ $msiPath = Join-Path $tempDir $asset.name
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msiPath
 
 # 常駐中だと上書きに失敗するので落とす
-Get-Process waypoint, waypoint-settings -ErrorAction SilentlyContinue | ForEach-Object {
+Get-Process waypoint, waypoint-settings, waypoint-tab-host, waypoint-bookmark-host -ErrorAction SilentlyContinue | ForEach-Object {
     Write-Host "  実行中の $($_.ProcessName) (PID $($_.Id)) を終了します"
     Stop-Process -Id $_.Id -Force
 }

@@ -14,6 +14,7 @@ mod prune;
 mod window;
 
 use std::cell::RefCell;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
@@ -23,7 +24,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, FindWindowW, IDI_APPLICATION, LoadIconW, PostMessageW, RegisterClassW,
-    SetTimer, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    RegisterWindowMessageW, SetTimer, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -35,6 +36,13 @@ pub use actions::prefetch_menu_icons;
 pub(crate) use index_build::WM_INDEX_BUILT;
 pub use prune::start_prune_timer;
 use window::wnd_proc;
+
+static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
+
+/// Explorer 再起動時に飛ぶ `TaskbarCreated` の登録済みメッセージ番号。
+pub(crate) fn taskbar_created_msg() -> u32 {
+    *TASKBAR_CREATED_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
 
 /// トレイアイコンからの通知。WM_APP 以降はアプリが自由に使える。
 pub(crate) const WM_TRAY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
@@ -116,6 +124,7 @@ pub fn load_state(hwnd: HWND) {
     index_build::build_async(hwnd, config.clone());
     crate::dynamic::refresh_async(hwnd, WM_DYNAMIC_REFRESHED);
     store_state(config, dynamic, load_error);
+    actions::refresh_azure_status_async();
     crate::startup_timing::mark("background index and dynamic refresh started");
 }
 
@@ -261,6 +270,7 @@ pub fn create_window() -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        let _ = taskbar_created_msg();
 
         Ok(hwnd)
     }
@@ -321,8 +331,15 @@ pub fn remove(hwnd: HWND) {
 
 /// szTip は固定長の UTF-16 配列。末尾の NUL を残して切り詰める。
 fn write_tip(dst: &mut [u16], text: &str) {
+    if dst.is_empty() {
+        return;
+    }
     let src: Vec<u16> = text.encode_utf16().collect();
-    let len = src.len().min(dst.len() - 1);
+    let mut len = src.len().min(dst.len() - 1);
+    // 切り詰め位置が上位サロゲートに当たると半端なペアになるため 1 単位戻す。
+    if len > 0 && (0xD800..=0xDBFF).contains(&src[len - 1]) {
+        len -= 1;
+    }
     dst[..len].copy_from_slice(&src[..len]);
     dst[len] = 0;
 }
@@ -340,5 +357,27 @@ pub fn signal_reload() -> bool {
             Default::default(),
         )
         .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_tip;
+
+    #[test]
+    fn write_tip_drops_split_leading_surrogate() {
+        // '😀' は UTF-16 で 2 単位 (上位 + 下位)。NUL 分を除いた枠が 3 単位なら
+        // "ab" (2 単位) + 上位サロゲート (1 単位) になるので 2 単位へ切り詰める。
+        let mut buf = [0u16; 4];
+        write_tip(&mut buf, "ab😀");
+        assert_eq!(buf, [b'a' as u16, b'b' as u16, 0, 0]);
+    }
+
+    #[test]
+    fn write_tip_keeps_complete_surrogate_pair() {
+        let mut buf = [0u16; 5];
+        write_tip(&mut buf, "ab😀");
+        let expected: Vec<u16> = "ab😀".encode_utf16().chain(Some(0)).collect();
+        assert_eq!(buf.as_slice(), expected.as_slice());
     }
 }
